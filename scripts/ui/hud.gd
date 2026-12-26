@@ -253,6 +253,8 @@ func _draw() -> void:
 		_draw_minimap()
 		_draw_base_pointer()
 		_draw_crate_pointers()
+		_draw_signal_pointer()
+		_draw_perk_badge()
 		_draw_event_chips()
 		if _tip_visible():
 			_draw_tip()
@@ -734,12 +736,55 @@ func _draw_crosshair() -> void:
 	draw_rect(Rect2(m, Vector2(1, 1)), col)
 
 
+func _draw_signal_pointer() -> void:
+	var sd: Variant = game.events.signal_drop if game.events != null and "signal_drop" in game.events else null
+	if sd == null:
+		return
+	var cam: Vector2 = game.camera.position + game.camera.offset
+	var rel: Vector2 = sd.pos - cam
+	var half := _view_size * 0.5 - Vector2(26.0, 26.0)
+	var on_screen := absf(rel.x) <= half.x and absf(rel.y) <= half.y
+	if on_screen:
+		return
+	var dir := rel.normalized()
+	var sx := half.x / maxf(absf(dir.x), 0.001)
+	var sy := half.y / maxf(absf(dir.y), 0.001)
+	var edge := _view_size * 0.5 + dir * minf(sx, sy)
+	var col := Color("#ffe060")
+	var tip := edge + dir * 6.0
+	var side := dir.orthogonal() * 4.0
+	draw_colored_polygon(PackedVector2Array([tip, edge - dir * 3.0 + side, edge - dir * 3.0 - side]), col)
+	var label_pos := edge - dir * 14.0 + Vector2(0, -6)
+	Art.draw_text(self, "空投 %ds" % ceili(sd.expire_t), label_pos, 12, col, 1)
+
+
+func _draw_perk_badge() -> void:
+	if game.perks.is_empty():
+		return
+	var x := _safe_rect.position.x + 8.0
+	var y := _safe_rect.position.y + 42.0
+	var text := "改装×%d" % game.perks.size()
+	draw_rect(Rect2(x - 2.0, y, 48.0, 14.0), Color(0.08, 0.07, 0.12, 0.72))
+	Art.draw_text(self, text, Vector2(x, y + 1.0), 12, Color("#ffd870"))
+
+
 func _draw_placement() -> void:
 	var map: Variant = game.map
 	var world: Vector2 = Mobile.place_world_pos if _touch else game.get_global_mouse_position() + Vector2(0, 4)
 	var cell: int = map.cell_of(world)
 	var top_left: Vector2 = map.cell_top_left(cell)
 	var screen: Vector2 = top_left - game.camera.position - game.camera.offset + _view_size * 0.5
+	if "placing_wire" in game and game.placing_wire:
+		var ok_w: bool = game.can_place_wire(cell)
+		var cw := Color(0.3, 1.0, 0.5, 0.5) if ok_w else Color(1.0, 0.25, 0.2, 0.5)
+		draw_rect(Rect2(screen, Vector2(16, 16)), cw)
+		draw_rect(Rect2(screen, Vector2(16, 16)), Color(cw.r, cw.g, cw.b, 1.0), false, 1.0)
+		var tc := Vector2(_view_size.x * 0.5, _safe_rect.position.y)
+		draw_rect(Rect2(0, 0, _view_size.x, tc.y + 34.0), COL_DIM)
+		Art.draw_text(self, "铁丝网陷阱（减速45%+持续扎伤）", tc + Vector2(0, 3), 12, Color("#d0dce8"), 1)
+		var whint := "点击或拖动选格  确认或取消" if _touch else "左键铺设铁丝网  右键或 Esc 取消"
+		Art.draw_text(self, whint, tc + Vector2(0, 18), 12, Color("#c8c4b8"), 1)
+		return
 	var ok: bool = map.can_place_turret(cell)
 	var c := Color(0.3, 1.0, 0.5, 0.5) if ok else Color(1.0, 0.25, 0.2, 0.5)
 	draw_rect(Rect2(screen, Vector2(16, 16)), c)

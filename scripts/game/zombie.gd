@@ -206,6 +206,11 @@ func _physics_process(dt: float) -> void:
 
 	var move_dir := _decide(dt)
 	var spd: float = _speed * _speed_mult * game.events.zombie_speed_at(position)
+	if not is_boss and game.has_method("tick_wire_at") and game.tick_wire_at(position, dt):
+		spd *= GameData.WIRE_SLOW
+		take_tick(GameData.WIRE_DPS * dt, "wire")
+		if dead:
+			return
 	if _rally_t > 0.0:
 		spd *= RALLY_SPEED
 	if _stagger_t > 0.0:
@@ -609,6 +614,17 @@ func apply_chill(amount: float) -> void:
 func _quench() -> void:
 	var fresh := not quenched()
 	_quench_t = maxf(_quench_t, GameData.QUENCH_TIME)
+	if fresh and game.has_method("record_synergy"):
+		game.record_synergy("quench")
+	if fresh and game.has_perk("quench_surge"):
+		hp -= 45.0
+		game.fx.number(center() + Vector2(0, -10), 45, Color("#ffaa60"))
+		game.fx.ring(center(), 30.0, 0.3, Color("#ffaa60"))
+		if game.player != null and game.player.alive:
+			game.player.armor = minf(GameData.ARMOR_MAX, game.player.armor + 4.0)
+		if hp <= 0.0 and not dead:
+			_die(Vector2.UP)
+			return
 	if kind == "magma":
 		if fresh:
 			cue("淬火", CUE_QUENCH, CUE_REPEAT, true)
@@ -627,10 +643,21 @@ func _shatter() -> void:
 	if _shatter_t >= 0.0:
 		return
 	_shatter_t = GameData.SHATTER_GRACE
+	if game.has_method("record_synergy"):
+		game.record_synergy("shatter")
 	cue("碎冰", CUE_SHATTER, CUE_REPEAT, true)
 	game.fx.frost(center())
 	game.fx.debris(center(), "wall")
 	Sfx.play("shield_break", -2.0, 0.25)
+	if game.has_perk("shatter_blast"):
+		var origin := center()
+		var dmg: float = 28.0 * (float(game.player.damage_mult()) if game.player != null else 1.0)
+		game.fx.ring(origin, 42.0, 0.35, Color("#80f0ff"))
+		for other: Variant in game.zombies_near(origin, 42.0):
+			if other == self or other.dead or other.burrowed:
+				continue
+			other.take_damage(dmg, (other.center() - origin).normalized(), 65.0, true, "ice")
+			other.apply_chill(0.65)
 
 
 func stun(seconds: float) -> void:

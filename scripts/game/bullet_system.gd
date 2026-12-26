@@ -28,6 +28,8 @@ class Bullet:
 	var buckshot := false
 	## 冰封雷（进化冰冻枪）：命中时在目标身上挂一颗冰雷。
 	var mine := false
+	## 弹射弹头生成的二次子弹，避免无限递归。
+	var bounced := false
 	var hits: Array = []
 
 
@@ -191,8 +193,31 @@ func _step_bullet(b: Bullet, dt: float) -> bool:
 		# 炮塔打被冻僵尸有额外加成，鼓励玩家先控场再让炮塔收割
 		if not b.from_player:
 			damage *= best.vulnerability()
+		# 穿甲暴击词条：20% 概率打出 1.55 倍暴击，对覆甲目标额外穿甲
+		if b.from_player and game.has_perk("crit_pierce") and randf() < 0.20:
+			damage *= 1.55
+			if best.armored():
+				damage *= 1.45
+			game.fx.text(best.center() + Vector2(0, -14), "穿甲暴击", Color("#ffe870"))
 		if best.take_damage(damage, dir, b.knock, true, src, "", b.weapon_id):
 			record_hit(b.shot)
+		# 弹射弹头词条：实弹命中后向附近另一只僵尸弹射 1 次（65%伤害）
+		if b.from_player and not b.bounced and game.has_perk("chain_bounce"):
+			var bounce_target: Variant = null
+			var bounce_best_d2 := 78.0 * 78.0
+			var origin: Vector2 = best.center()
+			for other: Variant in game.zombies_near(origin, 78.0):
+				if other == best or other.dead or other.burrowed or b.hits.has(other):
+					continue
+				var d2 := origin.distance_squared_to(other.center())
+				if d2 < bounce_best_d2:
+					bounce_best_d2 = d2
+					bounce_target = other
+			if bounce_target != null:
+				var bdir: Vector2 = (bounce_target.center() - origin).normalized()
+				var nb: Bullet = fire(origin, bdir * b.vel.length(), b.damage * 0.65, b.knock * 0.6, 0.28, 0, Color("#ffe060"), true, b.weapon_id, b.shot)
+				nb.bounced = true
+				nb.hits.append(best)
 		if b.buckshot:
 			best.buckshot_hit(b.knock)
 		if b.chill > 0.0:

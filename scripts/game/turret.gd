@@ -4,6 +4,7 @@ extends Node2D
 const MAX_HP_BASE := 160.0
 const BARREL_TINTS := {
 	"mg": Color.WHITE, "frost": Color("#80e8ff"),
+	"flame": Color("#ff8844"),
 	"mortar": Color("#ffb868"), "tesla": Color("#d09cff"),
 }
 const NOVA_STUN_RADIUS := 72.0
@@ -204,6 +205,23 @@ func _fire(dir: Vector2) -> void:
 		rate /= 2.0
 	var muzzle: Vector2 = position + Vector2(0, -9) + dir * 13.0
 	match turret_type:
+		"flame":
+			_cooldown = 0.22 * pow(0.90, lvl - 1) * rate
+			var reach := _range()
+			var dmg := 7.5 * (1.0 + 0.28 * (lvl - 1))
+			for z: Variant in game.zombies_near(muzzle, reach + 10.0):
+				if z.dead or z.burrowed:
+					continue
+				var to_z: Vector2 = z.center() - muzzle
+				var dist := to_z.length()
+				if dist <= reach + float(z.hit_r) and (dist < 10.0 or dir.dot(to_z / dist) >= 0.78):
+					z.take_tick(dmg, "fire")
+					z.ignite(2.6 + 0.3 * (lvl - 1))
+					game.fx.ember(z.center())
+			for k in 3:
+				var spread := dir.rotated(randf_range(-0.32, 0.32)) * randf_range(12.0, reach * 0.75)
+				game.fx.ember(muzzle + spread)
+			Sfx.play("flame", -11.0)
 		"frost":
 			_cooldown = 0.42 * pow(0.89, lvl - 1) * rate
 			var b: Variant = game.bullets.fire(muzzle, dir * 430.0, 6.5 * (1.0 + 0.28 * (lvl - 1)), 26.0, 0.42, 0, Color("#80f0ff"), false)

@@ -153,6 +153,14 @@ static func items(g: Node) -> Array:
 			"id": "turret_sell", "tab": TAB_DEFENSE, "name": "拆除最新炮塔",
 			"desc": "+%d 金币" % refund, "cost": 0, "locked": false, "button": "拆除 +%d" % refund,
 		})
+	var wire_count: int = g.wires.size() if "wires" in g else 0
+	var maxed_wires := wire_count >= GameData.MAX_WIRES
+	out.append({
+		"id": "wire", "tab": TAB_DEFENSE,
+		"name": "铁丝网陷阱 %d/%d" % [wire_count, GameData.MAX_WIRES],
+		"desc": "已达上限" if maxed_wires else "铺设地面减速 45% 并持续扎伤过路僵尸",
+		"cost": 0 if maxed_wires else GameData.WIRE_COST, "locked": maxed_wires,
+	})
 	var tlvl: int = g.turret_level
 	out.append({
 		"id": "turret_up", "tab": TAB_DEFENSE, "name": "升级炮塔 Lv%d" % tlvl,
@@ -241,6 +249,9 @@ static func buy(g: Node, id: String) -> bool:
 		if "placing_turret_kind" in g:
 			g.placing_turret_kind = String(item["turret_kind"])
 		g.begin_turret_placement()
+		return true
+	if id == "wire":
+		g.begin_wire_placement()
 		return true
 	var cost: int = item["cost"]
 	var p: Variant = g.player

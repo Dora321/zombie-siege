@@ -848,6 +848,16 @@ func start_reload() -> void:
 				z.take_damage(damage, offset.normalized(), 95.0)
 		game.fx.dust(position, 10)
 		Sfx.play("slam", -10.0)
+	if _has_perk("reload_fire"):
+		var fire_dmg := 14.0 * damage_mult()
+		for z: Variant in game.zombies.duplicate():
+			var offset: Vector2 = z.position - position
+			if not z.dead and offset.length_squared() <= 46.0 * 46.0:
+				z.take_damage(fire_dmg, offset.normalized(), 40.0, true, "fire")
+				z.ignite(3.2)
+				game.fx.ember(z.center())
+		game.fx.ring(position, 46.0, 0.35, Color("#ff7830"))
+		Sfx.play("flame", -6.0)
 
 
 func _finish_reload() -> void:
@@ -895,6 +905,8 @@ func _try_fire() -> void:
 		interval *= 0.70
 	if evolution(weapon_id) == "pulse_minigun":
 		interval *= lerpf(1.0, 0.68, _minigun_spin)
+	if _has_perk("chain_bounce"):
+		interval *= 1.136
 	_weapon_cd[weapon_id] = interval
 	var muzzle := muzzle_pos()
 	_fire_mode(s, muzzle, damage)

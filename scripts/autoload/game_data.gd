@@ -1000,6 +1000,8 @@ const PERK_ORDER: Array[String] = [
 	"dash_arc", "dash_reset", "reload_nova", "last_stand",
 	"ricochet", "blast_suit", "turret_sync", "turret_nova",
 	"auto_repair", "vamp_armor", "gold_magnet", "overclock",
+	"chain_bounce", "shatter_blast", "reload_fire", "crit_pierce",
+	"quench_surge", "greed_pact",
 ]
 const PERKS := {
 	"dash_arc": {
@@ -1050,13 +1052,38 @@ const PERKS := {
 		"name": "肾上腺素", "tag": "生存", "color": "#e0a0ff",
 		"desc": "移动速度 +12%，所有武器换弹速度加快 25%",
 	},
+	"chain_bounce": {
+		"name": "弹射弹头", "tag": "射击", "color": "#ffd868",
+		"desc": "实弹命中后向附近敌人弹射 1 次（65%伤害），射速 -12%",
+	},
+	"shatter_blast": {
+		"name": "碎冰爆裂", "tag": "联动", "color": "#78f0ff",
+		"desc": "触发「碎冰」时引发冰霜爆裂，溅射冻结周围僵尸",
+	},
+	"reload_fire": {
+		"name": "换弹火环", "tag": "联动", "color": "#ff8844",
+		"desc": "开始换弹时脚下释放火环点燃贴脸僵尸，可配合寒冰淬火",
+	},
+	"crit_pierce": {
+		"name": "穿甲暴击", "tag": "射击", "color": "#ffe870",
+		"desc": "实弹 20% 概率暴击（伤害 ×1.55）并大幅穿透覆甲减伤",
+	},
+	"quench_surge": {
+		"name": "淬火超载", "tag": "联动", "color": "#ffaa60",
+		"desc": "触发「淬火」时额外造成 45 点爆发伤害并回复 4 点护甲",
+	},
+	"greed_pact": {
+		"name": "贪婪契约", "tag": "经济", "color": "#ffcf48",
+		"desc": "击杀金币 +35%，但生命上限 -15（高风险高回报）",
+	},
 }
 
 
-func roll_perks(owned: Array[String], rng: RandomNumberGenerator, count := 3) -> Array[String]:
+func roll_perks(owned: Array[String], rng: RandomNumberGenerator, count := 3, allowed: Array[String] = []) -> Array[String]:
+	var source: Array[String] = allowed if not allowed.is_empty() else PERK_ORDER
 	var pool: Array[String] = []
-	for id: String in PERK_ORDER:
-		if not owned.has(id):
+	for id: String in source:
+		if PERKS.has(id) and not owned.has(id):
 			pool.append(id)
 	var out: Array[String] = []
 	while out.size() < count and not pool.is_empty():
@@ -1066,7 +1093,13 @@ func roll_perks(owned: Array[String], rng: RandomNumberGenerator, count := 3) ->
 	return out
 
 
-const TURRET_ORDER: Array[String] = ["mg", "frost", "mortar", "tesla"]
+const WIRE_COST := 35
+const MAX_WIRES := 8
+const WIRE_MAX_HP := 120.0
+const WIRE_SLOW := 0.55
+const WIRE_DPS := 6.0
+
+const TURRET_ORDER: Array[String] = ["mg", "frost", "flame", "mortar", "tesla"]
 const TURRET_TYPES := {
 	"mg": {
 		"name": "机枪炮塔", "short": "机枪", "cost_mult": 1.0, "range_base": 118.0, "range_step": 16.0,
@@ -1075,6 +1108,10 @@ const TURRET_TYPES := {
 	"frost": {
 		"name": "冰霜炮塔", "short": "冰霜", "cost_mult": 1.15, "range_base": 106.0, "range_step": 14.0,
 		"color": "#7ce8ff", "desc": "发射寒冰弹减速冻结，触发炮塔易伤联动",
+	},
+	"flame": {
+		"name": "火焰炮塔", "short": "喷火", "cost_mult": 1.15, "range_base": 86.0, "range_step": 10.0,
+		"color": "#ff8844", "desc": "短距扇形喷火持续点燃，配合冰霜触发淬火破甲",
 	},
 	"mortar": {
 		"name": "迫击炮塔", "short": "迫击炮", "cost_mult": 1.3, "range_base": 164.0, "range_step": 18.0,

@@ -918,7 +918,7 @@ func _flow_shop_test(g: Variant) -> void:
 		g.shop_ui._select_tab(Shop.TAB_WEAPON)
 	var ids: Array[String] = []
 	for item: Dictionary in g.shop_items():
-		if item.has("turret_kind") or String(item["id"]) == "turret_sell":
+		if item.has("turret_kind") or String(item["id"]) in ["turret_sell", "wire"]:
 			continue
 		ids.append(String(item["id"]))
 	for id: String in ids:
@@ -942,6 +942,25 @@ func _flow_shop_test(g: Variant) -> void:
 	_check(g.map.missing_wall_hp() < 1.0, "修墙后满耐久")
 	var lvl: int = g.player.weapon_state["pistol"]["level"]
 	_check(lvl == 2, "武器升级生效")
+	# 阶段 B 回归校验：18 词条改装池、火焰炮塔、铁丝网陷阱与限时战术空投
+	_check(GameData.PERK_ORDER.size() == 18, "三选一改装词条池扩充至 18 个")
+	var sample_perks := GameData.roll_perks([], g._rng, 3)
+	_check(sample_perks.size() == 3, "roll_perks 正常抽取 3 个不重复词条")
+	_check(GameData.TURRET_TYPES.has("flame"), "火焰炮塔分支已注册")
+	var wire_coins_before: int = g.coins
+	_check(g.shop_buy("wire") and g.placing_wire and g.state == g.State.PLACING, "购买铁丝网进入铺设模式")
+	var wire_cell := -1
+	for ci in range(g.map.W * g.map.H):
+		if g.can_place_wire(ci):
+			wire_cell = ci
+			break
+	_check(wire_cell >= 0 and g.try_place_wire(wire_cell) and g.wires.has(wire_cell) and g.coins == wire_coins_before - GameData.WIRE_COST, "铁丝网铺设成功并扣钱")
+	var drops_before: int = g.airdrops_claimed
+	g.events._spawn_signal_drop()
+	_check(g.events.signal_drop != null, "限时战术空投信号圈生成成功")
+	g.events._claim_signal_drop(g.events.signal_drop)
+	g.events.signal_drop = null
+	_check(g.airdrops_claimed == drops_before + 1, "抢下战术空投正常计数并发放补给")
 	# 放炮塔
 	g.shop_buy("turret")
 	_check(g.state == g.State.PLACING and not g.shop_ui.visible, "进入炮塔放置模式")
