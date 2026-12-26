@@ -106,7 +106,7 @@ func _link_focus() -> void:
 func open(map_id: String) -> void:
 	_map_id = map_id
 	visible = true
-	hero_id = Save.hero_id
+	hero_id = Save.hero_id if Save.is_hero_unlocked(Save.hero_id) else "captain"
 	danger = mini(Save.danger, Save.max_danger)
 	picked = Save.contracts.duplicate()
 	_sync()
@@ -131,6 +131,10 @@ func confirm() -> void:
 
 
 func set_hero(id: String) -> void:
+	if not Save.is_hero_unlocked(id):
+		Sfx.play("deny")
+		_sync()
+		return
 	Sfx.play("ui_click")
 	hero_id = id
 	_sync()
@@ -169,7 +173,11 @@ func mult_line() -> String:
 
 func _sync() -> void:
 	for i in hero_buttons.size():
-		hero_buttons[i].set_pressed_no_signal(GameData.HERO_ORDER[i] == hero_id)
+		var hid: String = GameData.HERO_ORDER[i]
+		var unlocked: bool = Save.is_hero_unlocked(hid)
+		hero_buttons[i].text = String(GameData.HEROES[hid]["name"]) if unlocked else ("[锁]" + String(GameData.HEROES[hid]["name"]).left(2))
+		hero_buttons[i].disabled = not unlocked
+		hero_buttons[i].set_pressed_no_signal(hid == hero_id)
 	for d in danger_buttons.size():
 		danger_buttons[d].set_pressed_no_signal(d == danger)
 		danger_buttons[d].disabled = d > Save.max_danger
@@ -190,8 +198,10 @@ func _draw() -> void:
 	var heading := "Boss 连战" if Save.game_mode == "boss_rush" else "行动准备"
 	Art.draw_text(self, "%s · %s" % [heading, GameData.MAPS[_map_id]["name"]], Vector2(size.x * 0.5, 2), 12, Color(1, 0.82, 0.45), 1)
 	Art.draw_text(self, "角色", Vector2(14, HERO_TOP + 3), 12, Color("#f0d080"))
+	Art.draw_text(self, "挑战 %d/%d" % [Save.unlocked_achievement_count(), GameData.ACHIEVEMENT_ORDER.size()], Vector2(size.x - 14, 2), 12, Color("#a8c8f0"), 2)
 	var hero: Dictionary = GameData.HEROES[hero_id]
-	Art.draw_text(self, String(hero["desc"]), Vector2(14, HERO_DESC_TOP), 12, Color(String(hero["tint"])))
+	var hero_line := String(hero["desc"]) if Save.is_hero_unlocked(hero_id) else Save.hero_unlock_hint(hero_id)
+	Art.draw_text(self, hero_line, Vector2(14, HERO_DESC_TOP), 12, Color(String(hero["tint"])))
 	Art.draw_text(self, "危险等级", Vector2(14, DANGER_TOP + 3), 12, Color("#f0d080"))
 	if Save.max_danger < GameData.MAX_DANGER:
 		Art.draw_text(self, "通关危 %d 解锁危 %d" % [Save.max_danger, Save.max_danger + 1], Vector2(size.x - 14, DANGER_TOP + 3), 12, Color("#8a8890"), 2)

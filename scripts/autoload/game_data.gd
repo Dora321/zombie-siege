@@ -1124,15 +1124,20 @@ const TURRET_TYPES := {
 }
 
 
-const HERO_ORDER: Array[String] = ["captain", "demo", "engineer", "elemental", "hunter"]
+const HERO_UNLOCK := {
+	"demo": "wave_5",
+	"hunter": "synergy_20",
+}
+const PERK_UNLOCK := {
+	"crit_pierce": "airdrop_3",
+	"greed_pact": "perk_5",
+}
+
+const HERO_ORDER: Array[String] = ["captain", "engineer", "elemental", "demo", "hunter"]
 const HEROES := {
 	"captain": {
 		"name": "特警队长", "hp": 100.0, "tint": "#ffffff",
 		"desc": "经典均衡：标准 100 生命，手枪/霰弹/冲锋齐备",
-	},
-	"demo": {
-		"name": "爆破专家", "hp": 105.0, "tint": "#ffc4a0",
-		"desc": "自带榴弹枪与 2 颗手雷，爆炸范围 +20%，自伤减半",
 	},
 	"engineer": {
 		"name": "战地工程师", "hp": 90.0, "tint": "#a8f0b8",
@@ -1141,6 +1146,10 @@ const HEROES := {
 	"elemental": {
 		"name": "元素特工", "hp": 95.0, "tint": "#a8e4ff",
 		"desc": "自带冰冻枪与粘弹，冰火持续 +0.6 秒，元素伤害 +20%",
+	},
+	"demo": {
+		"name": "爆破专家", "hp": 105.0, "tint": "#ffc4a0",
+		"desc": "自带榴弹枪与 2 颗手雷，爆炸范围 +20%，自伤减半",
 	},
 	"hunter": {
 		"name": "暗影猎手", "hp": 85.0, "tint": "#e0b8ff",
@@ -1195,14 +1204,15 @@ const ACHIEVEMENT_ORDER: Array[String] = [
 	"endless_20", "boss_rush_clear", "gunsmith", "evolve_one",
 	"overdrive_go", "combo_30", "slayer_300", "turret_baron",
 	"quench_hit", "shatter_hit", "no_turret_win", "full_squad",
+	"synergy_20", "airdrop_3", "perk_5", "evo_boss",
 ]
 const ACHIEVEMENTS := {
 	"first_blood": {"name": "初战告捷", "desc": "击杀第一只僵尸", "color": "#a8e090"},
-	"wave_5": {"name": "稳住防线", "desc": "单局守过第 5 波尸潮", "color": "#80d8ff"},
+	"wave_5": {"name": "稳住防线", "desc": "单局守过第 5 波尸潮", "color": "#80d8ff", "reward": "解锁职业：爆破专家"},
 	"first_clear": {"name": "黎明撤离", "desc": "通关全部 15 波并击败尸王", "color": "#ffe060"},
 	"danger_3": {"name": "绝境求生", "desc": "在危险等级 3 及以上通关", "color": "#ff9050"},
 	"endless_20": {"name": "无尽守望", "desc": "无尽模式坚持到达第 20 波", "color": "#ff70a0"},
-	"boss_rush_clear": {"name": "斩首专家", "desc": "通关 8 场 Boss 连战模式", "color": "#ff6050"},
+	"boss_rush_clear": {"name": "斩首专家", "desc": "通关全部 12 场 Boss 连战模式", "color": "#ff6050"},
 	"gunsmith": {"name": "枪械大师", "desc": "为同一把武器装满 3 个配件", "color": "#80f0ff"},
 	"evolve_one": {"name": "终极改造", "desc": "成功进化任意一把满级武器", "color": "#70f0c8"},
 	"overdrive_go": {"name": "火力全开", "desc": "首次蓄满并触发狂暴时刻", "color": "#ffd850"},
@@ -1213,6 +1223,10 @@ const ACHIEVEMENTS := {
 	"shatter_hit": {"name": "碎冰重击", "desc": "用霰弹或狙击触发「碎冰」", "color": "#a8f0ff"},
 	"no_turret_win": {"name": "孤胆英雄", "desc": "携带「禁炮塔」契约通关", "color": "#ffc070"},
 	"full_squad": {"name": "全员出击", "desc": "使用至少 3 个不同职业完成对局", "color": "#d0b0ff"},
+	"synergy_20": {"name": "元素宗师", "desc": "单局触发 20 次元素联动（湿身/碎冰/淬火）", "color": "#78f0ff", "reward": "解锁职业：暗影猎手"},
+	"airdrop_3": {"name": "空投猎手", "desc": "累计抢下 3 次限时战术空投", "color": "#ffe060", "reward": "解锁改装：穿甲暴击"},
+	"perk_5": {"name": "构筑成型", "desc": "单局集齐至少 5 个改装词条", "color": "#ffb870", "reward": "解锁改装：贪婪契约"},
+	"evo_boss": {"name": "专克斩首", "desc": "使用任意进化武器亲手击杀 Boss", "color": "#ff8090"},
 }
 
 

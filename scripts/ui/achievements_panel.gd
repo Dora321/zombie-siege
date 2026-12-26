@@ -37,7 +37,7 @@ func open() -> void:
 		_grid.remove_child(badge)
 		badge.queue_free()
 	for id: String in GameData.ACHIEVEMENT_ORDER:
-		_add_badge(GameData.ACHIEVEMENTS[id], Save.has_achievement(id))
+		_add_badge(id, GameData.ACHIEVEMENTS[id], Save.has_achievement(id))
 	show()
 	_scroll.scroll_vertical = 0
 	if not Mobile.is_touch():
@@ -73,7 +73,7 @@ func _input(event: InputEvent) -> void:
 		get_viewport().set_input_as_handled()
 
 
-func _add_badge(spec: Dictionary, unlocked: bool) -> void:
+func _add_badge(id: String, spec: Dictionary, unlocked: bool) -> void:
 	var accent := Color(String(spec["color"])) if unlocked else Color("#4b4e5c")
 	var style := StyleBoxFlat.new()
 	style.bg_color = Color("#30271d") if unlocked else Color("#222431")
@@ -104,7 +104,12 @@ func _add_badge(spec: Dictionary, unlocked: bool) -> void:
 	copy.add_child(title)
 
 	var description := Label.new()
-	description.text = String(spec["desc"])
+	var prog: String = "" if unlocked else Save.challenge_progress_text(id)
+	var reward: String = String(spec.get("reward", ""))
+	var desc_txt := String(spec["desc"]) + prog
+	if reward != "":
+		desc_txt += " · " + reward
+	description.text = desc_txt
 	description.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	description.add_theme_color_override("font_color", Color("#eee5d3") if unlocked else Color("#979aaa"))
 	copy.add_child(description)

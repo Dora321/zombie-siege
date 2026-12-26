@@ -961,6 +961,17 @@ func _flow_shop_test(g: Variant) -> void:
 	g.events._claim_signal_drop(g.events.signal_drop)
 	g.events.signal_drop = null
 	_check(g.airdrops_claimed == drops_before + 1, "抢下战术空投正常计数并发放补给")
+	# 阶段 C 回归校验：职业/高级改装挑战解锁机制与 20 项轻挑战
+	_check(GameData.ACHIEVEMENT_ORDER.size() == 20, "轻挑战与成就总数扩展至 20 项")
+	_check(Save.is_hero_unlocked("captain", true) and Save.is_hero_unlocked("engineer", true), "默认职业（特警队长/战地工程师）开局可用")
+	_check(not Save.is_hero_unlocked("demo", true) and not Save.is_hero_unlocked("hunter", true), "爆破专家与暗影猎手未完成挑战前锁定")
+	_check(not Save.is_perk_unlocked("crit_pierce", true) and not Save.is_perk_unlocked("greed_pact", true), "高级改装词条未完成挑战前锁定")
+	Save.unlock_achievement("wave_5")
+	Save.unlock_achievement("synergy_20")
+	Save.unlock_achievement("airdrop_3")
+	Save.unlock_achievement("perk_5")
+	_check(Save.is_hero_unlocked("demo", true) and Save.is_hero_unlocked("hunter", true), "达成轻挑战后解锁爆破专家与暗影猎手")
+	_check(Save.is_perk_unlocked("crit_pierce", true) and Save.is_perk_unlocked("greed_pact", true), "达成轻挑战后解锁穿甲暴击与贪婪契约")
 	# 放炮塔
 	g.shop_buy("turret")
 	_check(g.state == g.State.PLACING and not g.shop_ui.visible, "进入炮塔放置模式")

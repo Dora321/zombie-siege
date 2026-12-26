@@ -1064,6 +1064,8 @@ func credit_kill(z: Variant, drops: bool) -> void:
 	if not Harness.automated():
 		Save.record_career_kill(z.is_boss)
 		Save.unlock_achievement("first_blood")
+		if z.is_boss and player != null and player.evolution(player.weapon_id) != "":
+			Save.unlock_achievement("evo_boss")
 		if combo >= 30:
 			Save.unlock_achievement("combo_30")
 		if kills >= 300:
@@ -1128,6 +1130,8 @@ func add_perk(id: String) -> void:
 	if id == "greed_pact" and player != null:
 		player.max_hp = maxf(40.0, player.max_hp - 15.0)
 		player.hp = minf(player.hp, player.max_hp)
+	if not Harness.automated():
+		Save.record_run_perks(perks.size())
 	var spec: Dictionary = GameData.PERKS[id]
 	hud.announce(String(spec["name"]), String(spec["desc"]), 2.0)
 	fx.text(player.position + Vector2(0, -20), String(spec["name"]), Color(String(spec["color"])))
@@ -1135,10 +1139,14 @@ func add_perk(id: String) -> void:
 
 func record_synergy(_kind := "") -> void:
 	synergy_count += 1
+	if not Harness.automated():
+		Save.record_run_synergy(synergy_count)
 
 
 func on_signal_airdrop_claimed() -> String:
 	airdrops_claimed += 1
+	if not Harness.automated():
+		Save.record_airdrop_claim()
 	var allowed_perks: Array[String] = Save.unlocked_perk_pool() if Save.has_method("unlocked_perk_pool") else GameData.PERK_ORDER
 	var rolled := GameData.roll_perks(perks, _rng, 1, allowed_perks)
 	if not rolled.is_empty():

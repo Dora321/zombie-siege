@@ -30,6 +30,7 @@ var achievements: Dictionary = {}
 var career := {
 	"kills": 0, "runs": 0, "victories": 0, "bosses": 0,
 	"mods_bought": 0, "overdrives": 0, "heroes_used": [],
+	"airdrops": 0, "best_synergy": 0, "best_perks": 0,
 }
 ## 点击标题界面的「继续行动」时载入，由 game.gd 在 _ready() 消费并清空。
 var pending_resume: Dictionary = {}
@@ -177,6 +178,73 @@ func unlock_achievement(id: String) -> bool:
 	if not Harness.automated():
 		achievement_unlocked.emit(id)
 	return true
+
+
+func is_hero_unlocked(id: String, ignore_auto := false) -> bool:
+	if not GameData.HERO_UNLOCK.has(id):
+		return true
+	if not ignore_auto and Harness.automated():
+		return true
+	return has_achievement(String(GameData.HERO_UNLOCK[id]))
+
+
+func hero_unlock_hint(id: String) -> String:
+	if not GameData.HERO_UNLOCK.has(id):
+		return ""
+	var ach_id: String = String(GameData.HERO_UNLOCK[id])
+	var spec: Dictionary = GameData.ACHIEVEMENTS.get(ach_id, {})
+	return "未解锁 · 完成挑战「%s」：%s" % [String(spec.get("name", ach_id)), String(spec.get("desc", ""))]
+
+
+func is_perk_unlocked(id: String, ignore_auto := false) -> bool:
+	if not GameData.PERK_UNLOCK.has(id):
+		return true
+	if not ignore_auto and Harness.automated():
+		return true
+	return has_achievement(String(GameData.PERK_UNLOCK[id]))
+
+
+func unlocked_perk_pool(ignore_auto := false) -> Array[String]:
+	var out: Array[String] = []
+	for id: String in GameData.PERK_ORDER:
+		if is_perk_unlocked(id, ignore_auto):
+			out.append(id)
+	return out
+
+
+func record_airdrop_claim() -> void:
+	career["airdrops"] = int(career.get("airdrops", 0)) + 1
+	save_all()
+	if int(career["airdrops"]) >= 3:
+		unlock_achievement("airdrop_3")
+
+
+func record_run_synergy(count: int) -> void:
+	if count > int(career.get("best_synergy", 0)):
+		career["best_synergy"] = count
+	if count >= 20:
+		unlock_achievement("synergy_20")
+
+
+func record_run_perks(count: int) -> void:
+	if count > int(career.get("best_perks", 0)):
+		career["best_perks"] = count
+	if count >= 5:
+		unlock_achievement("perk_5")
+
+
+func challenge_progress_text(id: String) -> String:
+	match id:
+		"airdrop_3":
+			return " (%d/3)" % mini(int(career.get("airdrops", 0)), 3)
+		"synergy_20":
+			return " (最高%d/20)" % mini(int(career.get("best_synergy", 0)), 20)
+		"perk_5":
+			return " (最高%d/5)" % mini(int(career.get("best_perks", 0)), 5)
+		"full_squad":
+			var used: Array = career.get("heroes_used", [])
+			return " (%d/3)" % mini(used.size(), 3)
+	return ""
 
 
 func record_career_kill(is_boss := false) -> void:
