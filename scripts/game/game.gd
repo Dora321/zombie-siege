@@ -50,6 +50,7 @@ var score := 0
 var coins := 130
 var kills := 0
 var coins_earned := 0
+var _coin_frac := 0.0
 var combo := 0
 var combo_t := 0.0
 var best_combo := 0
@@ -64,6 +65,7 @@ var purchases := {}
 var nuke_wave := 0
 var god_mode := false
 var victory := false
+var _victory_locked := false
 var endless := false
 var boss_rush := false
 var daily_run := false
@@ -71,6 +73,11 @@ var daily_date := ""
 var hero_id := "captain"
 var perks: Array[String] = []
 var placing_turret_kind := "mg"
+var placing_wire := false
+var wires := {}
+var synergy_count := 0
+var airdrops_claimed := 0
+var _wire_layer: Node2D
 var _endless_recorded_victory := false
 var end_reason := ""
 var result_rank := 0
@@ -95,6 +102,7 @@ var boss_list: Array = []
 var _rng := RandomNumberGenerator.new()
 var _queue: Array[String] = []
 var _spawn_t := 0.0
+var _horde_break_at := -1
 var _state_t := 0.0
 var _spawn_side := "top"
 var _group_left := 0
@@ -190,6 +198,10 @@ func _ready() -> void:
 	gunsmith_ui.setup(self)
 	gunsmith_ui.closed.connect(_on_gunsmith_closed)
 	perk_ui.setup(self)
+	_wire_layer = Node2D.new()
+	_wire_layer.z_index = 1
+	_wire_layer.draw.connect(_draw_wires)
+	add_child(_wire_layer)
 	pause_ui.setup(self)
 	over_ui.setup(self)
 	Harness.on_game_ready(self)
@@ -251,8 +263,10 @@ func _save_resume_state() -> void:
 		"daily_run": daily_run, "daily_date": daily_date,
 		"overdrive_charge": overdrive_charge, "overdrive_t": overdrive_t,
 		"hero_id": hero_id, "perks": perks, "perk_choices": _perk_choices,
+		"wires": wires.duplicate(), "synergy_count": synergy_count, "airdrops_claimed": airdrops_claimed,
 		"auto_repair_t": _auto_repair_t, "vamp_kills": _vamp_kills,
-		"coins": coins, "kills": kills, "coins_earned": coins_earned,
+		"coins": coins, "kills": kills, "coins_earned": coins_earned, "coin_frac": _coin_frac,
+		"tips_seen": hud.tips_seen,
 		"best_combo": best_combo, "time_alive": time_alive,
 		"shots_fired": bullets.shots_fired, "shots_hit": bullets.shots_hit,
 		"map_id": map.map_id, "danger": danger, "contracts": contracts,
@@ -280,13 +294,22 @@ func _restore_resume_state(data: Dictionary) -> void:
 	coins = int(data.get("coins", coins))
 	kills = int(data.get("kills", 0))
 	coins_earned = int(data.get("coins_earned", 0))
+	_coin_frac = float(data.get("coin_frac", 0.0))
+	hud.tips_seen = data.get("tips_seen", {})
 	best_combo = int(data.get("best_combo", 0))
 	overdrive_charge = clampf(float(data.get("overdrive_charge", 0.0)), 0.0, GameData.OVERDRIVE_MAX)
 	overdrive_t = clampf(float(data.get("overdrive_t", 0.0)), 0.0, GameData.OVERDRIVE_DURATION)
 	time_alive = float(data.get("time_alive", 0.0))
 	bullets.shots_fired = int(data.get("shots_fired", 0))
-	bullets.shots_hit = int(data.get("shots_hit", 0))
+	bullets.shots_hit = clampi(int(data.get("shots_hit", 0)), 0, bullets.shots_fired)
 	turret_level = int(data.get("turret_level", 1))
+	wires = {}
+	for k: Variant in data.get("wires", {}).keys():
+		wires[int(k)] = float(data["wires"][k])
+	synergy_count = int(data.get("synergy_count", 0))
+	airdrops_claimed = int(data.get("airdrops_claimed", 0))
+	if _wire_layer != null:
+		_wire_layer.queue_redraw()
 	purchases = data.get("purchases", {})
 	kind_kills = data.get("kind_kills", {})
 	base.max_hp = float(data.get("base_max_hp", base.max_hp))
@@ -400,7 +423,10 @@ func _physics_process(dt: float) -> void:
 					cancel_turret_placement()
 				elif Mobile.place_confirm:
 					Mobile.place_confirm = false
-					try_place_turret(map.cell_of(Mobile.place_world_pos))
+					if placing_wire:
+						try_place_wire(map.cell_of(Mobile.place_world_pos))
+					else:
+						try_place_turret(map.cell_of(Mobile.place_world_pos))
 		State.OVER:
 			_tick_game_over()
 	if combo > 0:
@@ -435,7 +461,11 @@ func _unhandled_input(event: InputEvent) -> void:
 		elif Mobile.is_touch():
 			return
 		elif event.is_action_pressed("fire"):
-			try_place_turret(map.cell_of(get_global_mouse_position() + Vector2(0, 4)))
+			var cell: int = map.cell_of(get_global_mouse_position() + Vector2(0, 4))
+			if placing_wire:
+				try_place_wire(cell)
+			else:
+				try_place_turret(cell)
 		get_viewport().set_input_as_handled()
 
 
@@ -454,7 +484,7 @@ func _notification(what: int) -> void:
 
 
 func player_can_act() -> bool:
-	return state == State.COUNTDOWN or state == State.COMBAT or state == State.CLEARED
+	return not _victory_locked and state in [State.COUNTDOWN, State.COMBAT, State.CLEARED]
 
 
 func player_can_walk() -> bool:
@@ -547,9 +577,12 @@ func _begin_combat() -> void:
 	_spawn_t = 0.0
 	Sfx.play("siren", -4.0, 0.0)
 	events.on_combat()
+	_horde_break_at = _queue.size() / 2 if wave == 13 and not boss_rush else -1
 	if boss_rush:
 		_play_boss_music()
 		return
+	if wave == 1:
+		hud.tip_once("start", "左手移动，右手射击，守住基地" if Mobile.is_touch() else "WASD 移动 · 左键射击 · 守住基地")
 	Sfx.play_music("combat")
 	for kind: String in GameData.BOSSES.keys():
 		if _queue.has(kind):
@@ -582,6 +615,10 @@ func _tick_spawner(dt: float) -> void:
 		var kind: String = _queue.pop_front() if boss_rush else _queue.pop_back()
 		_spawn_zombie(kind)
 		_group_left -= 1
+		if _queue.size() == _horde_break_at:
+			_spawn_t = 3.5
+			_horde_break_at = -1
+			break
 
 
 func _spawn_zombie(kind: String) -> void:
@@ -715,6 +752,12 @@ func on_boss_down(z: Variant) -> void:
 	if not boss_rush and boss_list.is_empty():
 		Sfx.play_music("combat")
 	if not endless and bool(spec.get("final", false)):
+		var final_wave := GameData.boss_rush_wave_count() if boss_rush else GameData.MAX_WAVE
+		if wave == final_wave and state == State.COMBAT:
+			# 先锁定胜局，仍由正常清波流程收取掉落、计分并进入结算。
+			_victory_locked = true
+			bullets.clear_hazards()
+			ordnance.clear_field()
 		# 尸王一倒，整座城的尸群跟着散，掉落全部飞向玩家
 		_queue.clear()
 		pickups.magnet_all = true
@@ -834,9 +877,10 @@ func _wave_cleared() -> void:
 
 
 func _open_wave_reward() -> void:
-	var has_reward := boss_rush or (wave % 3 == 0 if endless else GameData.boss_wave(wave))
-	if not Harness.automated() and has_reward and perks.size() < GameData.PERK_ORDER.size():
-		_perk_choices = GameData.roll_perks(perks, _rng, 3)
+	# 每波清场都提供一次「三选一改装」（直到已解锁词条选完）
+	var allowed_perks: Array[String] = Save.unlocked_perk_pool() if Save.has_method("unlocked_perk_pool") else GameData.PERK_ORDER
+	if not Harness.automated() and perks.size() < allowed_perks.size():
+		_perk_choices = GameData.roll_perks(perks, _rng, 3, allowed_perks)
 		if not _perk_choices.is_empty():
 			_open_perk_picker()
 			return
@@ -878,6 +922,7 @@ func continue_endless() -> void:
 	if boss_rush or not _endless_recorded_victory or not victory or endless or state != State.OVER:
 		return
 	endless = true
+	_victory_locked = false
 	victory = false
 	# 胜利结算已经乘过倍率，继续时回到原分，避免无尽结算时乘两次。
 	score = raw_score
@@ -1019,6 +1064,8 @@ func credit_kill(z: Variant, drops: bool) -> void:
 	if not Harness.automated():
 		Save.record_career_kill(z.is_boss)
 		Save.unlock_achievement("first_blood")
+		if z.is_boss and player != null and player.evolution(player.weapon_id) != "":
+			Save.unlock_achievement("evo_boss")
 		if combo >= 30:
 			Save.unlock_achievement("combo_30")
 		if kills >= 300:
@@ -1035,14 +1082,19 @@ func credit_kill(z: Variant, drops: bool) -> void:
 		if has_perk("dash_reset"):
 			player.dash_cd = maxf(player.dash_cd - 0.28, 0.0)
 	var perk_coin_mult := 1.3 if combo >= 10 and has_perk("gold_magnet") else 1.0
-	if not drops:
-		pickups.drop(z.position, "coin", roundi(int(stat["coins"]) * perk_coin_mult))
-		return
-	var total: int = ceili(float(stat["coins"]) * events.coin_mult * GameData.danger_coin_mult(danger))
-	# Boss 叫来的精英只给一半钱，否则站着刷怪比打 Boss 还赚
+	if has_perk("greed_pact"):
+		perk_coin_mult *= 1.35
+	var reward: float = float(stat["coins"]) * events.coin_mult * GameData.danger_coin_mult(danger) * perk_coin_mult
 	if z.master != null:
-		total = (total + 1) / 2
-	total = roundi(total * perk_coin_mult)
+		reward *= 0.5
+	_coin_frac += reward
+	# 吸收浮点舍入误差，避免整数边界少发一枚。
+	var total := floori(_coin_frac + 0.0000001)
+	_coin_frac = maxf(0.0, _coin_frac - total)
+	if not drops:
+		if total > 0:
+			pickups.drop(z.position, "coin", total)
+		return
 	while total > 0:
 		var v := mini(total, 10 if total >= 10 else 3)
 		pickups.drop(z.position + Vector2(0, -4), "coin", v)
@@ -1075,9 +1127,87 @@ func add_perk(id: String) -> void:
 	if not GameData.PERKS.has(id) or has_perk(id):
 		return
 	perks.append(id)
+	if id == "greed_pact" and player != null:
+		player.max_hp = maxf(40.0, player.max_hp - 15.0)
+		player.hp = minf(player.hp, player.max_hp)
+	if not Harness.automated():
+		Save.record_run_perks(perks.size())
 	var spec: Dictionary = GameData.PERKS[id]
 	hud.announce(String(spec["name"]), String(spec["desc"]), 2.0)
 	fx.text(player.position + Vector2(0, -20), String(spec["name"]), Color(String(spec["color"])))
+
+
+func record_synergy(_kind := "") -> void:
+	synergy_count += 1
+	if not Harness.automated():
+		Save.record_run_synergy(synergy_count)
+
+
+func on_signal_airdrop_claimed() -> String:
+	airdrops_claimed += 1
+	if not Harness.automated():
+		Save.record_airdrop_claim()
+	var allowed_perks: Array[String] = Save.unlocked_perk_pool() if Save.has_method("unlocked_perk_pool") else GameData.PERK_ORDER
+	var rolled := GameData.roll_perks(perks, _rng, 1, allowed_perks)
+	if not rolled.is_empty():
+		var pid := rolled[0]
+		add_perk(pid)
+		return String(GameData.PERKS[pid]["name"])
+	return ""
+
+
+func can_place_wire(cell: int) -> bool:
+	if wires.has(cell) or wires.size() >= GameData.MAX_WIRES:
+		return false
+	if cell < 0 or cell >= map.W * map.H:
+		return false
+	return not map.blocks(cell, map.BLOCK_PLAYER) and map.structure_at(cell) == null
+
+
+func begin_wire_placement() -> void:
+	placing_wire = true
+	shop_ui.close()
+	state = State.PLACING
+	Mobile.reset_placement(player.position + player.aim.normalized() * 32.0, true)
+
+
+func try_place_wire(cell: int) -> bool:
+	if not can_place_wire(cell) or coins < GameData.WIRE_COST:
+		Sfx.play("deny")
+		return false
+	spend_coins(GameData.WIRE_COST)
+	wires[cell] = GameData.WIRE_MAX_HP
+	_wire_layer.queue_redraw()
+	Sfx.play("buy")
+	placing_wire = false
+	Mobile.reset_placement(Vector2.ZERO, false)
+	_open_shop()
+	return true
+
+
+func tick_wire_at(world_pos: Vector2, dt: float) -> bool:
+	if wires.is_empty():
+		return false
+	var cell: int = map.cell_of(world_pos)
+	if not wires.has(cell):
+		return false
+	wires[cell] = float(wires[cell]) - 4.0 * dt
+	if float(wires[cell]) <= 0.0:
+		wires.erase(cell)
+		_wire_layer.queue_redraw()
+	return true
+
+
+func _draw_wires() -> void:
+	for cell: Variant in wires.keys():
+		var tl: Vector2 = map.cell_top_left(int(cell))
+		var col := Color("#b8c0c8")
+		var dark := Color("#484e58")
+		_wire_layer.draw_line(tl + Vector2(2, 4), tl + Vector2(14, 12), dark, 2.0)
+		_wire_layer.draw_line(tl + Vector2(2, 12), tl + Vector2(14, 4), dark, 2.0)
+		_wire_layer.draw_line(tl + Vector2(2, 4), tl + Vector2(14, 12), col, 1.0)
+		_wire_layer.draw_line(tl + Vector2(2, 12), tl + Vector2(14, 4), col, 1.0)
+		_wire_layer.draw_rect(Rect2(tl + Vector2(7, 7), Vector2(2, 2)), Color("#e8ecf0"))
 
 
 func kills_of(kinds: Array) -> int:
@@ -1110,6 +1240,13 @@ func grant_ammo_box() -> void:
 
 func count_cue(text: String) -> void:
 	cue_stats[text] = int(cue_stats.get(text, 0)) + 1
+	match text:
+		"淬火":
+			hud.tip_once("element", "先燃后冻，淬火破甲")
+		"碎冰":
+			hud.tip_once("element", "霰弹或狙击碎冰，伤害提升")
+		"导电":
+			hud.tip_once("element", "湿身导电，电弧伤害翻倍")
 	if not Harness.automated():
 		if text == "淬火":
 			Save.unlock_achievement("quench_hit")
@@ -1213,7 +1350,11 @@ func _tick_game_over() -> void:
 
 ## spare_base：玩家自己的榴弹和手雷不伤基地。
 ## heavy 是对坦克和覆甲 Boss 的额外倍率（铝热榴弹）。
-func explode(pos: Vector2, damage: float, explode_radius: float, friendly: bool, spare_base := false, heavy := 1.0) -> void:
+func explode(pos: Vector2, damage: float, explode_radius: float, friendly: bool, spare_base := false, heavy := 1.0) -> bool:
+	var hit := false
+	# 包括本帧早些时候排队的自爆。零伤害的击破演出仍照常播放。
+	if _victory_locked and damage > 0.0:
+		return hit
 	var radius: float = explode_radius * events.splash_mult
 	var self_damage_mult := 0.6 if friendly else 1.0
 	# 目前只有玩家的手雷和榴弹同时标记为友方且保护基地。
@@ -1234,7 +1375,7 @@ func explode(pos: Vector2, damage: float, explode_radius: float, friendly: bool,
 	add_shake(0.75)
 	hitstop(0.07)
 	if damage <= 0.0:
-		return
+		return hit
 	for z: Variant in zombies_near(pos, radius + 12.0):
 		if z.dead:
 			continue
@@ -1249,7 +1390,10 @@ func explode(pos: Vector2, damage: float, explode_radius: float, friendly: bool,
 				mult *= heavy
 			# 爆炸不看朝向，还会狠狠削一下盾
 			z.shield_hit(damage * falloff * mult)
-			z.take_damage(damage * falloff * mult, pos.direction_to(z.center()), 160.0, true, "blast")
+			if z.take_damage(damage * falloff * mult, pos.direction_to(z.center()), 160.0, true, "blast"):
+				hit = true
+	if _victory_locked:
+		return hit
 	if player != null and player.alive and self_damage_mult > 0.0:
 		var pd: float = pos.distance_to(player.position + Vector2(0, -6))
 		if pd < radius:
@@ -1263,6 +1407,7 @@ func explode(pos: Vector2, damage: float, explode_radius: float, friendly: bool,
 				s.take_damage(damage * 0.6)
 		elif not friendly:
 			s.take_damage(damage * 1.5)
+	return hit
 
 
 ## 酸雨溅到的僵尸湿身。
@@ -1368,6 +1513,7 @@ func begin_turret_placement(kind := "") -> void:
 func cancel_turret_placement() -> void:
 	state = State.SHOP
 	placing_turret_kind = "mg"
+	placing_wire = false
 	Mobile.reset_placement(Vector2.ZERO, false)
 	shop_ui.open()
 

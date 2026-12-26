@@ -15,7 +15,7 @@ func decide(_z: Variant, _dt: float, _player_ok: bool) -> Variant:
 
 
 ## 伤害结算前过滤一次，返回实际扣血量。src 是伤害来源，见 boss_brain.gd。
-func absorb(_z: Variant, amount: float, _src := "") -> float:
+func absorb(_z: Variant, amount: float, _src := "", _weapon_id := "") -> float:
 	return amount
 
 

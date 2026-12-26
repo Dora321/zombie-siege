@@ -5,11 +5,13 @@ var game: Node
 var _tab := 0
 var _buttons := {}
 var _touch := false
+var _selected_id := ""
 
 @onready var title_label: Label = %TitleLabel
 @onready var status_label: Label = %StatusLabel
 @onready var intel_label: Label = %IntelLabel
 @onready var weak_label: Label = %WeakLabel
+@onready var detail_label: Label = %DetailLabel
 @onready var rows: VBoxContainer = %Rows
 @onready var scroll: ScrollContainer = $Panel/VBox/Scroll
 @onready var tab_bar: HBoxContainer = %TabBar
@@ -55,6 +57,8 @@ func close() -> void:
 
 func _select_tab(i: int) -> void:
 	_tab = i
+	_selected_id = ""
+	scroll.scroll_vertical = 0
 	Sfx.play("ui_click")
 	refresh()
 
@@ -95,10 +99,22 @@ func refresh() -> void:
 		rows.remove_child(c)
 		c.queue_free()
 	_buttons.clear()
+	var selected: Dictionary = {}
 	for item: Dictionary in game.shop_items():
 		if int(item["tab"]) != _tab:
 			continue
 		rows.add_child(_make_row(item))
+		if selected.is_empty() or item["id"] == _selected_id:
+			selected = item
+	if not selected.is_empty():
+		_show_detail(selected)
+	else:
+		detail_label.text = ""
+
+
+func _show_detail(item: Dictionary) -> void:
+	_selected_id = String(item["id"])
+	detail_label.text = String(item.get("detail", "%s · %s" % [item["name"], item["desc"]]))
 
 
 ## 下一波情报：怪种和数量一行，无尽双 Boss 各占一行对策。
@@ -121,7 +137,7 @@ func _show_intel(preview: Dictionary, wave := 0) -> void:
 			line = _boss_counter_line(boss)
 			var hint: String = preview["hint"]
 			if hint != "":
-				line += ("\n" if GameData.boss_resist(boss) != "" else " · ") + hint
+				line += "\n" + hint
 	else:
 		var weak: Array[String] = []
 		for k: Dictionary in preview["kinds"]:
@@ -147,25 +163,28 @@ func _boss_counter_line(kind: String) -> String:
 func _make_row(item: Dictionary) -> Control:
 	var row := HBoxContainer.new()
 	row.custom_minimum_size = Vector2(0, 22 if _touch else 20)
-	if _touch:
-		row.mouse_filter = Control.MOUSE_FILTER_PASS
+	row.mouse_filter = Control.MOUSE_FILTER_PASS
+	row.focus_mode = Control.FOCUS_ALL
+	row.mouse_entered.connect(_show_detail.bind(item))
+	row.focus_entered.connect(_show_detail.bind(item))
 	var name_label := Label.new()
 	name_label.text = String(item["name"])
-	name_label.custom_minimum_size = Vector2(130, 0)
+	name_label.custom_minimum_size = Vector2(116, 0)
 	name_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	row.add_child(name_label)
 	var desc := Label.new()
-	desc.text = String(item["desc"])
+	desc.text = String(item.get("summary", item["desc"]))
+	if Art.font.get_string_size(desc.text, HORIZONTAL_ALIGNMENT_LEFT, -1, 12).x > (190 if item.has("swap") else 226):
+		desc.text = "查看说明"
 	desc.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	desc.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	desc.modulate = Color(0.75, 0.73, 0.68)
-	desc.clip_text = true
 	row.add_child(desc)
 	if item.has("swap"):
 		var swap: Dictionary = item["swap"]
 		var toggle := Button.new()
 		toggle.text = String(swap["text"])
-		_fit_product_button(toggle, 36.0)
+		_fit_product_button(toggle, 36.0, item)
 		toggle.disabled = not bool(swap["ok"])
 		toggle.pressed.connect(_on_buy.bind(String(swap["id"])))
 		if not _touch:
@@ -173,7 +192,7 @@ func _make_row(item: Dictionary) -> Control:
 		_buttons[String(swap["id"])] = toggle
 		row.add_child(toggle)
 	var buy := Button.new()
-	_fit_product_button(buy, 66.0)
+	_fit_product_button(buy, 66.0, item)
 	var id := String(item["id"])
 	buy.disabled = not game.shop_can_buy(item)
 	if bool(item["locked"]):
@@ -188,9 +207,11 @@ func _make_row(item: Dictionary) -> Control:
 	return row
 
 
-func _fit_product_button(button: Button, width: float) -> void:
+func _fit_product_button(button: Button, width: float, item: Dictionary) -> void:
 	button.custom_minimum_size = Vector2(width, 20 if _touch else 18)
-	button.focus_mode = Control.FOCUS_NONE
+	button.focus_mode = Control.FOCUS_ALL
+	button.focus_entered.connect(_show_detail.bind(item))
+	button.mouse_entered.connect(_show_detail.bind(item))
 	button.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	if _touch:
 		button.mouse_filter = Control.MOUSE_FILTER_PASS

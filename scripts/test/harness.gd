@@ -584,13 +584,13 @@ func _tick_flow(dt: float) -> void:
 		93:
 			if _game == null:
 				return
-			# 通关：跳到最后一波并清空
-			_game.wave = GameData.MAX_WAVE
-			_game._queue.clear()
-			_game.state = _game.State.COMBAT
+			_flow_victory_lock(_game)
 			_flow_step = 94
-			_flow_wait = 0.3
+			_flow_wait = _game.BOSS_DOWN_HOLD + 0.2
 		94:
+			var king_score := int(GameData.ZOMBIES["overlord"]["score"])
+			var expected := roundi(king_score * 1.05) + king_score + GameData.TROPHY_SCORE + 100 * GameData.MAX_WAVE
+			_check(_game.raw_score == expected and _game.pickups.items.is_empty(), "尸王击杀分和王冠各结算一次")
 			_check(_game.victory and _game.state == _game.State.OVER, "最后一波清空判定胜利")
 			_flow_step = 95
 			_flow_wait = 2.2
@@ -664,6 +664,30 @@ func _prep_checks(title: Node) -> void:
 
 
 ## 第二局：通关危 0 解锁了危 1，带危 1 和全部契约从标题走一遍。
+func _flow_victory_lock(g: Variant) -> void:
+	g.wave = GameData.MAX_WAVE
+	g.state = g.State.COMBAT
+	g.player.hp = 1.0
+	g.player.invuln = 0.0
+	g.base.hp = 1.0
+	var at: Vector2 = g.player.position
+	var king := _arena_spawn(g, "overlord", Vector2(110, 0))
+	king._brain.phase = king._brain.phases.size() - 1
+	g.bullets.add_pool(at, 20.0, 3.0)
+	g.bullets.spit(at, at, 200.0)
+	g.ordnance.lob("sticky", at, at, 200.0, 60.0)
+	g.ordnance._update_lobs(1.0)
+	g.ordnance.lob("grenade", at, at, 200.0, 60.0)
+	g.explode.call_deferred(at, 500.0, 60.0, false)
+	king.take_damage(king.max_hp, Vector2.RIGHT, 0.0)
+	g.player.take_dot(100.0)
+	g.player.take_damage(100.0)
+	g.base.take_damage(100.0)
+	_check(g._victory_locked and g.state == g.State.COMBAT and g.pickups.magnet_all, "尸王死后立即锁定胜利并磁吸掉落")
+	_check(g.player.hp == 1.0 and g.base.hp == 1.0, "等待结算时玩家与基地免伤")
+	_check(g.bullets.pools.is_empty() and g.bullets.spits.is_empty() and g.ordnance.bombs.is_empty() and g.ordnance.lobs.is_empty(), "酸液和延迟爆炸立即清空")
+
+
 func _flow_danger_start(title: Node) -> void:
 	_check(Save.max_danger == 1, "通关危 0 解锁危 1（%d）" % Save.max_danger)
 	title._on_start()
@@ -774,7 +798,7 @@ func _send_mouse(button: MouseButton) -> void:
 	Input.flush_buffered_events()
 
 
-## 商店情报：下一波的怪种和数量、Boss 和弱点都写出来，一行放不下就截断。
+## 商店情报：下一波的怪种和数量、Boss 和弱点都写出来，多行显示完整对策。
 func _shop_intel_checks(g: Variant) -> void:
 	var ui: Variant = g.shop_ui
 	var next: int = g.wave + 1
@@ -804,7 +828,7 @@ func _shop_intel_checks(g: Variant) -> void:
 	_check(widest <= int(ui.intel_label.size.x), "怪种情报一行放得下（最宽 %d / %d 像素）" % [widest, int(ui.intel_label.size.x)])
 	ui._show_intel(GameData.wave_preview(6))
 	_check(ui.weak_label.text.begins_with("Boss：覆甲巨像") and ui.weak_label.text.contains("霰弹"), "第 6 波情报写出覆甲巨像怕霰弹：%s" % ui.weak_label.text)
-	_check(ui.weak_label.text_overrun_behavior == TextServer.OVERRUN_TRIM_ELLIPSIS, "弱点情报太长时截断")
+	_check(not ui.weak_label.clip_text and ui.weak_label.autowrap_mode != TextServer.AUTOWRAP_OFF, "弱点情报自动换行且不截断")
 	ui._show_intel(GameData.wave_preview(7))
 	_check(ui.weak_label.text.contains("护盾兵怕绕后"), "普通波也提醒精英的弱点：%s" % ui.weak_label.text)
 	var status_w: float = Art.font.get_string_size(ui.status_label.text, HORIZONTAL_ALIGNMENT_LEFT, -1, 12).x
@@ -894,7 +918,7 @@ func _flow_shop_test(g: Variant) -> void:
 		g.shop_ui._select_tab(Shop.TAB_WEAPON)
 	var ids: Array[String] = []
 	for item: Dictionary in g.shop_items():
-		if item.has("turret_kind") or String(item["id"]) == "turret_sell":
+		if item.has("turret_kind") or String(item["id"]) in ["turret_sell", "wire"]:
 			continue
 		ids.append(String(item["id"]))
 	for id: String in ids:
@@ -918,6 +942,40 @@ func _flow_shop_test(g: Variant) -> void:
 	_check(g.map.missing_wall_hp() < 1.0, "修墙后满耐久")
 	var lvl: int = g.player.weapon_state["pistol"]["level"]
 	_check(lvl == 2, "武器升级生效")
+	# 阶段 B 回归校验：18 词条改装池、火焰炮塔、铁丝网陷阱与限时战术空投
+	_check(GameData.PERK_ORDER.size() == 18, "三选一改装词条池扩充至 18 个")
+	var sample_perks := GameData.roll_perks([], g._rng, 3)
+	_check(sample_perks.size() == 3, "roll_perks 正常抽取 3 个不重复词条")
+	_check(GameData.TURRET_TYPES.has("flame"), "火焰炮塔分支已注册")
+	var wire_coins_before: int = g.coins
+	_check(g.shop_buy("wire") and g.placing_wire and g.state == g.State.PLACING, "购买铁丝网进入铺设模式")
+	var wire_cell := -1
+	for ci in range(g.map.W * g.map.H):
+		if g.can_place_wire(ci):
+			wire_cell = ci
+			break
+	_check(wire_cell >= 0 and g.try_place_wire(wire_cell) and g.wires.has(wire_cell) and g.coins == wire_coins_before - GameData.WIRE_COST, "铁丝网铺设成功并扣钱")
+	var drops_before: int = g.airdrops_claimed
+	var perks_before: Array[String] = g.perks.duplicate()
+	var max_hp_before: float = g.player.max_hp
+	g.events._spawn_signal_drop()
+	_check(g.events.signal_drop != null, "限时战术空投信号圈生成成功")
+	g.events._claim_signal_drop(g.events.signal_drop)
+	g.events.signal_drop = null
+	_check(g.airdrops_claimed == drops_before + 1, "抢下战术空投正常计数并发放补给")
+	g.perks = perks_before
+	g.player.max_hp = max_hp_before
+	# 阶段 C 回归校验：职业/高级改装挑战解锁机制与 20 项轻挑战
+	_check(GameData.ACHIEVEMENT_ORDER.size() == 20, "轻挑战与成就总数扩展至 20 项")
+	_check(Save.is_hero_unlocked("captain", true) and Save.is_hero_unlocked("engineer", true), "默认职业（特警队长/战地工程师）开局可用")
+	_check(not Save.is_hero_unlocked("demo", true) and not Save.is_hero_unlocked("hunter", true), "爆破专家与暗影猎手未完成挑战前锁定")
+	_check(not Save.is_perk_unlocked("crit_pierce", true) and not Save.is_perk_unlocked("greed_pact", true), "高级改装词条未完成挑战前锁定")
+	Save.unlock_achievement("wave_5")
+	Save.unlock_achievement("synergy_20")
+	Save.unlock_achievement("airdrop_3")
+	Save.unlock_achievement("perk_5")
+	_check(Save.is_hero_unlocked("demo", true) and Save.is_hero_unlocked("hunter", true), "达成轻挑战后解锁爆破专家与暗影猎手")
+	_check(Save.is_perk_unlocked("crit_pierce", true) and Save.is_perk_unlocked("greed_pact", true), "达成轻挑战后解锁穿甲暴击与贪婪契约")
 	# 放炮塔
 	g.shop_buy("turret")
 	_check(g.state == g.State.PLACING and not g.shop_ui.visible, "进入炮塔放置模式")
@@ -930,6 +988,18 @@ func _flow_shop_test(g: Variant) -> void:
 	_check(g.try_place_turret(ok_cell), "空地可放炮塔")
 	_check(g.turrets.size() == 1 and g.state == g.State.SHOP, "炮塔放好回到商店")
 	_check(g.map.blocks(ok_cell, g.map.BLOCK_ZOMBIE), "炮塔占格子")
+	# 断墙上建塔后，只对其他破损墙段收费。卖塔后再恢复原墙。
+	var wall: Variant = g.map.pieces[0]
+	wall.take_damage(99999.0)
+	_check(g.try_place_turret(wall_cell), "可在断墙上建塔")
+	var tower: Variant = g.turrets.back()
+	var balance: int = g.coins
+	_check(not g.map.set_structure(wall_cell, wall, 0) and not g.shop_buy("repair") and g.coins == balance, "占用墙段不能覆写或收费")
+	g.map.pieces[1].take_damage(10.0)
+	_check(g.shop_buy("repair") and g.coins == balance - 3, "只收取可修墙段的费用")
+	wall.repair(wall.max_hp)
+	_check(not wall.alive and g.map.structure_at(wall_cell) == tower and tower.alive, "修墙跳过炮塔")
+	_check(g.sell_last_turret() and g.shop_buy("repair") and wall.alive and g.map.structure_at(wall_cell) == wall, "卖塔后能重建原墙")
 	# 钱不够时不能买
 	g.coins = 0
 	_check(not g.shop_buy("up_smg"), "没钱不能升级")
@@ -981,7 +1051,8 @@ func _arena_reset(g: Variant) -> void:
 	g.player.position = Vector2(25 * 16 + 8, 26 * 16 + 8)
 	g.player.velocity = Vector2.ZERO
 	g.player.hp = g.player.max_hp
-	g.player.cooldown = 0.0
+	g.player._weapon_cd.clear()
+	g.player._swap_cd = 0.0
 	g.player.reload_t = 0.0
 	g.player.buff_ammo_t = 0.0
 	g.player.buff_damage_t = 0.0
@@ -1092,6 +1163,8 @@ func _flow_arena(g: Variant) -> void:
 
 func _arena_sniper(g: Variant) -> void:
 	await _arena_reset(g)
+	var shots_before: int = g.bullets.shots_fired
+	var hits_before: int = g.bullets.shots_hit
 	var line := [_arena_spawn(g, "walker", Vector2(60, 0)), _arena_spawn(g, "walker", Vector2(100, 0)), _arena_spawn(g, "walker", Vector2(140, 0))]
 	# 站定，免得截图等待时走出弹道
 	for z: Variant in line:
@@ -1110,6 +1183,13 @@ func _arena_sniper(g: Variant) -> void:
 	_check(int(st["mag"]) == mag - 1, "狙击枪开一枪耗一发")
 	_check(g.player.cooldown > 0.5, "狙击枪开火慢")
 	_check(not g.ordnance.traces.is_empty(), "狙击枪留下弹道")
+	_check(g.bullets.shots_hit == hits_before + 1 and g.bullets.shots_fired == shots_before + 1, "穿透只记一次命中")
+	g.player.switch_weapon("pistol")
+	_check(is_equal_approx(g.player.cooldown, 0.14), "狙击切手枪只等切枪延迟")
+	await _sec(0.16)
+	_check(g.player.cooldown == 0.0, "手枪不继承狙击冷却")
+	g.player.switch_weapon("sniper")
+	_check(g.player.cooldown > 0.3, "切回狙击仍要等原冷却")
 	# 穿透上限：比上限多一只，最后一只不受伤
 	await _arena_reset(g)
 	var pierce: int = g.player.stats["sniper"]["pierce"]
@@ -1172,6 +1252,8 @@ func _arena_flamer(g: Variant) -> void:
 
 func _arena_grenade(g: Variant) -> void:
 	await _arena_reset(g)
+	var shots_before: int = g.bullets.shots_fired
+	var hits_before: int = g.bullets.shots_hit
 	var z: Node2D = _arena_spawn(g, "tank", Vector2(110, 0))
 	var side: Node2D = _arena_spawn(g, "tank", Vector2(110, 20))
 	await _sec(0.05)
@@ -1192,6 +1274,7 @@ func _arena_grenade(g: Variant) -> void:
 	_check(_hurt(z), "榴弹炸到落点的僵尸")
 	_check(_hurt(side), "榴弹有范围伤害")
 	_check(g.base.hp == base_hp, "榴弹不伤基地")
+	_check(g.bullets.shots_hit == hits_before + 1 and g.bullets.shots_fired == shots_before + 1, "溅射只记一次命中")
 	# 落点限制在射程内
 	_test_bot.aim_point = g.player.position + Vector2(5000, 0)
 	await _sec(0.03)
@@ -1261,10 +1344,14 @@ func _arena_cryo(g: Variant) -> void:
 	await _sec(0.05)
 	frozen.apply_chill(1.0)
 	var color := Color.WHITE
+	g._hit_marker = 0.0
+	var hits_before: int = g.bullets.shots_hit
 	for target: Node2D in [plain, frozen]:
 		var from: Vector2 = target.center() + Vector2(-16, 0)
 		g.bullets.fire(from, Vector2(300, 0), 10.0, 0.0, 0.2, 0, color, false)
 	await _sec(0.15)
+	g.ordnance.arc(plain.center() - Vector2(15, 0), Vector2.RIGHT, 60.0, 1.0, 0, 10.0, 0.0, false, false)
+	_check(not g.hit_marker_active() and g.bullets.shots_hit == hits_before, "炮塔子弹和电弧不改变玩家命中反馈")
 	var plain_loss: float = plain.max_hp - plain.hp
 	var frozen_loss: float = frozen.max_hp - frozen.hp
 	_check(plain_loss > 0.0 and frozen_loss > plain_loss * 2.0, "炮塔打冻住的僵尸伤害翻倍以上（%.0f / %.0f）" % [frozen_loss, plain_loss])
@@ -1278,6 +1365,8 @@ func _arena_cryo(g: Variant) -> void:
 
 func _arena_boomerang(g: Variant) -> void:
 	await _arena_reset(g)
+	var shots_before: int = g.bullets.shots_fired
+	var hits_before: int = g.bullets.shots_hit
 	var line := [_arena_spawn(g, "tank", Vector2(50, 0)), _arena_spawn(g, "tank", Vector2(100, 0))]
 	await _sec(0.05)
 	var st: Dictionary = g.player.weapon_state["boomerang"]
@@ -1292,6 +1381,7 @@ func _arena_boomerang(g: Variant) -> void:
 	_check(g.ordnance.rangs.is_empty(), "回旋镖飞回手里")
 	_check(int(st["mag"]) == mag, "接住回旋镖后可以再扔")
 	_check(line[0].hp < hp_out, "回旋镖回程也造成伤害")
+	_check(g.bullets.shots_hit == hits_before + 1 and g.bullets.shots_fired == shots_before + 1, "去回程只记一次命中")
 	g.player.start_reload()
 	_check(g.player.reload_t <= 0.0, "回旋镖不需要换弹")
 	# 手里没镖时扔不出去，也不进换弹
@@ -1706,7 +1796,8 @@ func _arena_shielder(g: Variant) -> void:
 	_check(_cues(g, "叮") == ding0 + 1 and _cues(g, "弱点！") == weak0, "子弹打在盾上飘「叮」")
 	# 绕后：盾朝反方向，同一把枪就能打到
 	brain.face = Vector2.RIGHT
-	p.cooldown = 0.0
+	p._weapon_cd[p.weapon_id] = 0.0
+	p._swap_cd = 0.0
 	_cue_ready(z)
 	await _hold_fire(g, "pistol", 0.03)
 	await _sec(0.15)
@@ -1933,6 +2024,16 @@ func _arena_boss_phases(g: Variant) -> void:
 			_check(brain.untouchable() and z._warn_t > 0.0, "%s 换阶段时闪光且无敌" % kind)
 			_check(phases[i]["moves"] != moves_before, "%s 第 %d 阶段换了招式" % [kind, i + 1])
 			var hp_locked: float = z.hp
+			# 先前已发射的元素球可以被单独击中，隔离本体判定。
+			for orb: Variant in g.hazards.orbs.duplicate():
+				var orb_hits: int = g.bullets.shots_hit
+				g.ordnance.beam(orb.center() - Vector2(4, 0), Vector2.RIGHT, 8.0, 1.0, 0.0, 0)
+				_check(g.bullets.shots_hit == orb_hits + 1, "转阶段时已发射的元素球仍可有效命中")
+			g.hazards.orbs.clear()
+			var hits: int = g.bullets.shots_hit
+			g._hit_marker = 0.0
+			g.ordnance.beam(z.center() - Vector2(20, 0), Vector2.RIGHT, 40.0, 10.0, 0.0, 1)
+			_check(g.bullets.shots_hit == hits and not g.hit_marker_active(), "换阶段无敌不算有效命中")
 			z.take_damage(z.max_hp, Vector2.RIGHT, 0.0, false)
 			_check(z.hp == hp_locked, "%s 换阶段的无敌窗口打不动" % kind)
 			await _shot("82_%s_phase%d" % [kind, i + 1])
@@ -1987,6 +2088,10 @@ func _try_move(g: Variant, z: Variant, brain: Variant, move: String, tag: String
 	match move:
 		"charge", "charge2":
 			_check(g.hazards.lanes.size() == 1, "%s 地上亮冲撞通道" % tag)
+			var lane: Variant = g.hazards.lanes[0]
+			var radius: float = z.hit_r + 8.0
+			var dir: Vector2 = lane.from.direction_to(lane.to)
+			_check(lane.width == radius * 2.0 and g.hazards.threat_at(lane.to + dir * (radius - 0.5), 0.0) != null and g.hazards.threat_at(lane.from - dir * (radius + 0.5), 0.0) == null, "%s 冲撞全宽与圆头匹配碰撞半径" % tag)
 			await _shot("83_charge_lane")
 			await _sec(brain.CHARGE_WARN + 0.05)
 			_check(z._charge_t > 0.0 or z.position.distance_to(g.player.position) < 60.0, "%s 蓄力后才冲出去" % tag)
@@ -2103,24 +2208,31 @@ func _boss_setup(g: Variant, kind: String, phase: int, offset: Vector2) -> Node2
 
 
 ## 从玩家手上朝 z 打一发真实的子弹，等它飞到。
-func _shoot_at(g: Variant, z: Variant, damage: float) -> void:
+func _shoot_at(g: Variant, z: Variant, damage: float, weapon_id := "smg") -> void:
 	var p: Variant = g.player
 	var from: Vector2 = p.position + Vector2(0, -p.HAND_H)
-	g.bullets.fire(from, from.direction_to(z.center()) * 470.0, damage, 0.0, 0.75, 0, Color.WHITE, true)
+	g.bullets.fire(from, from.direction_to(z.center()) * 470.0, damage, 0.0, 0.75, 0, Color.WHITE, true, weapon_id)
 	await _sec(0.25)
 
 
-## 覆甲巨像：单发小于 16 只结算一成；霰弹、爆炸、狙击、回旋镖算满；裸核阶段取消。
+## 覆甲巨像：按武器来源减伤；霰弹、爆炸、狙击、回旋镖算满；裸核阶段取消。
 func _arena_colossus(g: Variant) -> void:
 	var z: Node2D = await _boss_setup(g, "colossus", 0, Vector2(70, 0))
 	var brain: Variant = z._brain
-	var cases := [["bullet", 10.0, 1.0], ["bullet", 20.0, 20.0], ["arc", 12.0, 1.2], ["tick", 3.0, 0.3],
+	var cases := [["bullet", 10.0, 2.0], ["bullet", 20.0, 4.0], ["arc", 12.0, 8.4], ["tick", 3.0, 0.6],
 		["buckshot", 9.0, 9.0], ["blast", 10.0, 10.0], ["beam", 10.0, 10.0], ["rang", 10.0, 10.0]]
 	for c: Array in cases:
 		var hp0: float = z.hp
 		z.take_damage(float(c[1]), Vector2.RIGHT, 0.0, false, String(c[0]))
 		_check(absf(hp0 - z.hp - float(c[2])) < 0.05, "覆甲巨像吃 %s %.0f 点实际扣 %.1f（应为 %.1f）" % [c[0], c[1], hp0 - z.hp, c[2]])
-	_check(int(brain.stats.get("floor", 0)) >= 3, "覆甲巨像记下阈值减免次数（%d）" % int(brain.stats.get("floor", 0)))
+	_check(int(brain.stats.get("armor", 0)) >= 3, "覆甲巨像记下减伤次数（%d）" % int(brain.stats.get("armor", 0)))
+	for id in ["smg", "pistol"]:
+		for level in [2, 5]:
+			var damage := float(GameData.weapon_stats(id, level)["damage"])
+			var before: float = z.hp
+			await _shoot_at(g, z, damage, id)
+			var expected := damage * (0.2 if id == "smg" else 0.45)
+			_check(absf(before - z.hp - expected) < 0.05, "%s Lv%d 仍按武器来源减伤" % [id, level])
 	# 真实开火：8 发冲锋枪子弹不如一枪霰弹；冲锋枪飘灰色「叮」，霰弹和狙击飘橙色「弱点！」
 	var hp0: float = z.hp
 	_cue_ready(z)
@@ -2133,9 +2245,12 @@ func _arena_colossus(g: Variant) -> void:
 	_check(dings >= 1 and dings <= 3 and _cues(g, "弱点！") == weak0, "冲锋枪打巨像飘「叮」且不刷屏（8 发 %d 个）" % dings)
 	hp0 = z.hp
 	_cue_ready(z)
+	var hits: int = g.bullets.shots_hit
+	var fired: int = g.bullets.shots_fired
 	await _buckshot(g, z)
+	_check(g.bullets.shots_hit == hits + 1 and g.bullets.shots_fired == fired + 1, "一枪霰弹只记一次开火和命中")
 	var shot_loss: float = hp0 - z.hp
-	_check(smg_loss < 8.0 and shot_loss > smg_loss * 4.0, "冲锋枪打覆甲几乎没用（8 发 %.1f），霰弹一枪 %.1f" % [smg_loss, shot_loss])
+	_check(absf(smg_loss - 13.6) < 0.1 and shot_loss > smg_loss * 3.0, "冲锋枪打覆甲几乎没用（8 发 %.1f），霰弹一枪 %.1f" % [smg_loss, shot_loss])
 	_check(_cues(g, "弱点！") == weak0 + 1, "霰弹打巨像飘「弱点！」，一枪只飘一个")
 	_cue_ready(z)
 	var from: Vector2 = g.player.position + Vector2(0, -g.player.HAND_H)
@@ -2150,8 +2265,8 @@ func _arena_colossus(g: Variant) -> void:
 	await _sec(0.75)
 	var shield0: float = brain.shield
 	z.take_damage(10.0, Vector2.RIGHT, 0.0, false, "bullet")
-	_check(absf(shield0 - brain.shield - 10.0) < 0.05, "裂甲的护盾不打阈值折扣")
-	# 裸核：阈值取消，也就不再有「叮」和「弱点！」
+	_check(absf(shield0 - brain.shield - 10.0) < 0.05, "裂甲的护盾不打覆甲折扣")
+	# 裸核：减伤取消，也就不再有「叮」和「弱点！」
 	z = await _boss_setup(g, "colossus", 2, Vector2(70, 0))
 	hp0 = z.hp
 	var cues0 := _cues(g, "叮") + _cues(g, "弱点！")
@@ -2199,6 +2314,18 @@ func _arena_graveborn(g: Variant) -> void:
 	hp0 = z.hp
 	await _sec(1.0)
 	_check(absf(z.hp - hp0 - fast * z.max_hp) < fast * z.max_hp * 0.2, "崩坟阶段再生更快（%.0f）" % (z.hp - hp0))
+	brain = z._brain
+	brain.shield = 10.0
+	z.take_damage(10.0, Vector2.RIGHT, 0.0, false, "beam")
+	hp0 = z.hp
+	brain._tick_regen(z, 3.49)
+	_check(z.hp == hp0, "坟主破盾后暂停再生 3.5 秒")
+	brain._tick_regen(z, 0.1)
+	_check(z.hp > hp0, "破盾窗口结束后恢复再生")
+	for i in 5:
+		z.hp = z.max_hp * 0.1
+		brain._tick_regen(z, 10.0)
+	_check(is_equal_approx(brain._phase_healed, z.max_hp * 0.45) and z.hp == z.max_hp * 0.1, "每阶段回血最多 45%，无冰火也能打完")
 	# 战利品「坟主骨灰」让冰和火多挂 0.5 秒
 	g.player.status_bonus = GameData.TROPHY_STATUS_TIME
 	z.apply_chill(0.05)
@@ -2357,6 +2484,18 @@ func _arena_boss_warnings(g: Variant) -> void:
 	g.god_mode = false
 	p.invuln = 0.0
 	var hp0: float = p.hp
+	brain._begin_move(z, "slam")
+	g.hazards.rock(p.position + Vector2(90, 0), 12.0, 1.0, z.center(), z)
+	await _sec(0.2)
+	g.ordnance._flash_burst(z.center(), 100.0, 2.6)
+	_check(brain._act == "" and g.hazards.zones.size() == 1 and g.hazards.zones[0].kind == "rock", "闪光打断重砸，保留已抛出的落石")
+	await _sec(0.9)
+	_check(p.hp == hp0 and not g.god_mode and p.invuln <= 0.0, "原重砸落地时玩家没有受伤")
+	brain._begin_move(z, "emerge_slam")
+	z.take_damage(z.max_hp, Vector2.RIGHT, 0.0, false)
+	_check(brain.untouchable() and g.hazards.zones.is_empty(), "转阶段取消出土重砸")
+	z = await _boss_setup(g, "boss", 0, Vector2(30, 0))
+	brain = z._brain
 	brain._begin_move(z, "slam")
 	await _sec(0.5)
 	_check(p.hp == hp0, "重砸蓄力期间不掉血")
@@ -2546,7 +2685,7 @@ func _arena_elements(g: Variant) -> void:
 	g.ordnance.beam(from, from.direction_to(ice2.center()), 520.0, 20.0, 0.0, 4)
 	await _sec(0.15)
 	_check(_cues(g, "碎冰") == shatter0 + 2 and ice2._frozen_t <= 0.0, "狙击打冻住的坦克也碎冰")
-	# 淬火：烧着的巨像挨冰，几秒内阈值失效，冲锋枪也打得进
+	# 淬火：烧着的巨像挨冰，几秒内覆甲失效，冲锋枪也打得进
 	var z: Node2D = await _boss_setup(g, "colossus", 0, Vector2(70, 0))
 	var quench0 := _cues(g, "淬火")
 	z.ignite(2.0)
@@ -2570,7 +2709,7 @@ func _arena_elements(g: Variant) -> void:
 	z._chill_t = 0.0
 	hp0 = z.hp
 	z.take_damage(10.0, Vector2.RIGHT, 0.0, false, "bullet")
-	_check(absf(hp0 - z.hp - 1.0) < 0.05 and z.boss_info()["status"] != "淬火破甲", "淬火结束后装甲回来（%.1f）" % (hp0 - z.hp))
+	_check(absf(hp0 - z.hp - 2.0) < 0.05 and z.boss_info()["status"] != "淬火破甲", "淬火结束后装甲回来（%.1f）" % (hp0 - z.hp))
 	# 不先烧就冻，不淬火
 	z.apply_chill(0.2)
 	_check(not z.quenched(), "没着火时上冰不淬火")
@@ -2589,7 +2728,8 @@ func _arena_elements(g: Variant) -> void:
 	_check(not shield.blocks_shot(Vector2.RIGHT), "淬火的盾挡不住正面子弹")
 	brain.face = Vector2.LEFT
 	hp0 = shield.hp
-	p.cooldown = 0.0
+	p._weapon_cd[p.weapon_id] = 0.0
+	p._swap_cd = 0.0
 	p.weapon_state["pistol"]["mag"] = 12
 	await _hold_fire(g, "pistol", 0.03)
 	await _sec(0.15)
@@ -2636,6 +2776,20 @@ func _arena_evolutions(g: Variant) -> void:
 	_check(not g.shop_buy("evo_cryo") and p.evolution("cryo") == "", "条件不够进化不了")
 	row = _shop_row(g, "evo_sniper")
 	_check(bool(row["locked"]) and String(row["desc"]).contains("0/8"), "穿甲狙击写着击杀进度：%s" % row["desc"])
+	g.kind_kills = {"tank": 3}
+	g.shop_ui.open()
+	g.shop_ui._select_tab(Shop.TAB_WEAPON)
+	await _sec(0.05)
+	var ui: Variant = g.shop_ui
+	var sniper_row: Control = ui._buttons["evo_sniper"].get_parent()
+	sniper_row.grab_focus()
+	ui._show_intel(GameData.wave_preview(6))
+	await _sec(0.05)
+	_check(ui.detail_label.text.contains("3/8") and ui.detail_label.text.contains("穿盾不减伤") and ui.detail_label.text.contains("粘性炸弹"), "锁定行可聚焦，完整显示进化效果、条件和进度")
+	await _shot("99_shop_progress")
+	for id: String in bases:
+		ui._buttons["evo_" + id].mouse_entered.emit()
+		_check(ui.detail_label.get_line_count() == 2 and ui.detail_label.size.y <= 32, "%s 进化详情两行内显示完整" % id)
 	# 商店界面：进化按钮和花费
 	p.items["sticky"] = 2
 	g.shop_ui.open()
@@ -2866,7 +3020,8 @@ func _evo_puncturer(g: Variant, saved: Dictionary) -> void:
 func _buckshot(g: Variant, z: Variant) -> void:
 	var p: Variant = g.player
 	p.switch_weapon("shotgun")
-	p.cooldown = 0.0
+	p._weapon_cd[p.weapon_id] = 0.0
+	p._swap_cd = 0.0
 	p.weapon_state["shotgun"]["mag"] = p.mag_size()
 	_test_bot.aim_dir = (z.center() - (p.position + Vector2(0, -7))).normalized()
 	_test_bot.firing = true
@@ -3336,7 +3491,7 @@ func _event_rule_checks(g: Variant) -> void:
 				bad.append("第 %d 波叠了天气 %s" % [wave, weather])
 			if weather == "night" and wave == 11:
 				bad.append("黑夜降临叠了夜战")
-			if incident == "emp" and (wave == 12 or GameData.boss_wave(wave)):
+			if incident == "emp" and (wave in [12, 13] or GameData.boss_wave(wave)):
 				bad.append("第 %d 波电磁干扰" % wave)
 			if GameData.boss_wave(wave) and incident != "" and incident != "airdrop":
 				bad.append("Boss 波有 %s" % incident)
@@ -3385,7 +3540,8 @@ func _event_night(g: Variant) -> void:
 	_check(pace > calm * 1.05, "夜战僵尸真的变快（%.1f -> %.1f）" % [calm, pace])
 	_test_bot.aim_point = g.player.position + Vector2(100, 0)
 	await _shot("72_night_%s" % g.map.map_id)
-	# 金币加成：杀一只普通僵尸，地上的金币按倍率结算
+	# 隔离之前的余量，验证夜战与危险倍率逐次累加。
+	g._coin_frac = 0.0
 	g.pickups.items.clear()
 	g._spawn_zombie("walker")
 	var z: Variant = g.zombies[g.zombies.size() - 1]
@@ -3395,8 +3551,23 @@ func _event_night(g: Variant) -> void:
 	for it: Variant in g.pickups.items:
 		if it.kind == "coin":
 			coins += it.value
-	var expect: int = ceili(float(GameData.ZOMBIES["walker"]["coins"]) * 1.25)
+	var expect: int = floori(float(GameData.ZOMBIES["walker"]["coins"]) * 1.25)
 	_check(coins == expect, "夜战金币 +25%%（%d == %d）" % [coins, expect])
+	for danger in range(1, 6):
+		g.danger = danger
+		g._coin_frac = 0.0
+		g.pickups.items.clear()
+		for i in 20:
+			var exploder: Variant = _arena_spawn(g, "exploder", Vector2(0, -200))
+			exploder._explode_now()
+		coins = 0
+		for it: Variant in g.pickups.items:
+			if it.kind == "coin":
+				coins += it.value
+		var amount := 20.0 * float(GameData.ZOMBIES["exploder"]["coins"]) * 1.25 * GameData.danger_coin_mult(danger)
+		_check(is_equal_approx(coins + g._coin_frac, amount) and g._coin_frac < 1.0, "危 %d 自爆击杀累计金币与余量正确" % danger)
+	g.danger = 0
+	g._coin_frac = 0.0
 	await _ev_end(g)
 	_check(g._combat_tint() != Color.BLACK, "夜战结束后色调正常")
 

@@ -42,6 +42,7 @@ func open() -> void:
 		b.focus_mode = Control.FOCUS_NONE if touch_input else Control.FOCUS_ALL
 		b.custom_minimum_size.y = 22.0 if touch else 19.0
 	_refresh_labels()
+	queue_redraw()
 	if not touch_input:
 		resume_button.grab_focus()
 	Sfx.play("ui_click")
@@ -111,3 +112,17 @@ func _restart() -> void:
 func _to_title() -> void:
 	get_tree().paused = false
 	get_tree().change_scene_to_file("res://scenes/ui/title.tscn")
+
+
+func _draw() -> void:
+	if not visible or game == null or game.perks.is_empty():
+		return
+	var names: Array[String] = []
+	for pid: String in game.perks:
+		if GameData.PERKS.has(pid):
+			names.append(String(GameData.PERKS[pid]["name"]))
+	var line := "已选改装(%d)：" % names.size() + " · ".join(names)
+	var bar := Rect2(8.0, size.y - 22.0, size.x - 16.0, 18.0)
+	draw_rect(bar, Color(0.06, 0.05, 0.09, 0.88))
+	draw_rect(bar, Color("#8a6a3a"), false, 1.0)
+	Art.draw_text(self, line, Vector2(size.x * 0.5, size.y - 19.0), 12, Color("#ffe080"), 1)

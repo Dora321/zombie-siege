@@ -66,16 +66,18 @@ static func items(g: Node) -> Array:
 			if p.evolution(id) != "":
 				item["desc"] = "已进化 · " + String(spec_evo["desc"])
 				item["locked_text"] = "已进化"
+				item["summary"] = "已进化"
+				item["detail"] = "%s · %s\n克制：%s" % [spec_evo["name"], spec_evo["desc"], spec_evo["counter"]]
 			else:
 				var check: Dictionary = p.evolve_check(id)
 				item["id"] = "evo_" + id
 				item["cost"] = GameData.EVOLVE_COST
 				item["locked"] = not bool(check["ok"])
 				item["button"] = "进化 %d" % GameData.EVOLVE_COST
-				if bool(check["ok"]):
-					item["desc"] = "进化成%s：%s" % [spec_evo["name"], spec_evo["desc"]]
-				else:
-					item["desc"] = "进化%s%s" % [spec_evo["name"], check["reason"]]
+				var target := String(spec_evo["name"])
+				item["summary"] = ("可进化 · " if check["ok"] else "进化 · ") + target
+				item["desc"] = "%s · %s\n%s" % [target, spec_evo["desc"], check["reason"]]
+				item["detail"] = item["desc"]
 			if not p.carries(id):
 				item["desc"] = "没带在身上 · " + String(item["desc"])
 		# 禁冲锋枪契约：冲锋枪这一行整行禁用
@@ -88,6 +90,12 @@ static func items(g: Node) -> Array:
 				item["swap"] = {"id": "unequip_" + id, "text": "卸下", "ok": p.can_unequip(id)}
 			else:
 				item["swap"] = {"id": "equip_" + id, "text": "装备", "ok": not p.loadout_full()}
+		if not item.has("summary") and not banned:
+			if bag_full:
+				item["summary"] = "枪袋已满"
+				item["detail"] = "%s · %s\n%s" % [spec["name"], spec.get("desc", spec["hint"]), desc]
+			elif level > 0 and not p.carries(id):
+				item["summary"] = "未装备"
 		out.append(item)
 	# 弹药：只列已解锁且需要备弹的枪
 	for id: String in p.owned_weapons():
@@ -145,6 +153,14 @@ static func items(g: Node) -> Array:
 			"id": "turret_sell", "tab": TAB_DEFENSE, "name": "拆除最新炮塔",
 			"desc": "+%d 金币" % refund, "cost": 0, "locked": false, "button": "拆除 +%d" % refund,
 		})
+	var wire_count: int = g.wires.size() if "wires" in g else 0
+	var maxed_wires := wire_count >= GameData.MAX_WIRES
+	out.append({
+		"id": "wire", "tab": TAB_DEFENSE,
+		"name": "铁丝网陷阱 %d/%d" % [wire_count, GameData.MAX_WIRES],
+		"desc": "已达上限" if maxed_wires else "铺设地面减速 45% 并持续扎伤过路僵尸",
+		"cost": 0 if maxed_wires else GameData.WIRE_COST, "locked": maxed_wires,
+	})
 	var tlvl: int = g.turret_level
 	out.append({
 		"id": "turret_up", "tab": TAB_DEFENSE, "name": "升级炮塔 Lv%d" % tlvl,
@@ -205,7 +221,7 @@ static func items(g: Node) -> Array:
 static func _repair_full_cost(g: Node) -> int:
 	var missing: float = g.map.missing_wall_hp()
 	var rate := 0.18 if g.get("hero_id") == "engineer" else 0.3
-	return ceili(missing * rate) if missing >= 1.0 else 0
+	return ceili(missing * rate) if missing > 0.0 else 0
 
 
 static func can_buy(g: Node, item: Dictionary) -> bool:
@@ -233,6 +249,9 @@ static func buy(g: Node, id: String) -> bool:
 		if "placing_turret_kind" in g:
 			g.placing_turret_kind = String(item["turret_kind"])
 		g.begin_turret_placement()
+		return true
+	if id == "wire":
+		g.begin_wire_placement()
 		return true
 	var cost: int = item["cost"]
 	var p: Variant = g.player

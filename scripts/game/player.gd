@@ -43,7 +43,11 @@ var weapon_slots := GameData.BASE_WEAPON_SLOTS
 ## 本局每种道具用掉了几次，进化条件要看。
 var used_items := {}
 var stats := {}
-var cooldown := 0.0
+var _weapon_cd: Dictionary[String, float] = {}
+var _swap_cd := 0.0
+var cooldown: float:
+	get:
+		return maxf(_swap_cd, _weapon_cd.get(weapon_id, 0.0))
 var reload_t := 0.0
 var reload_total := 1.0
 
@@ -374,17 +378,15 @@ func evolve_check(id: String) -> Dictionary:
 	elif int(items[item]) >= maxi(consume, 1):
 		out["ok"] = true
 		out["consume"] = consume
-	if out["ok"]:
-		return out
 	var item_name := String(GameData.ITEMS[item]["name"])
-	var reason := "需%s×%d" % [item_name, consume] if consume > 0 else "需带着%s" % item_name
+	var reason := "消耗%s×%d" % [item_name, consume] if consume > 0 else "携带%s" % item_name
 	if bool(need.get("used", false)):
-		reason += "或本局用过"
+		reason += "或本局用过该道具"
 	if not kills.is_empty():
 		var names: Array[String] = []
 		for k: String in kills["kinds"]:
 			names.append(GameData.short_name(k))
-		reason += "或击杀%s %d/%d" % ["/".join(names), have_kills, int(kills["count"])]
+		reason += "或击杀%s %d/%d" % ["/".join(names), mini(have_kills, int(kills["count"])), int(kills["count"])]
 	out["reason"] = reason
 	return out
 
@@ -701,7 +703,9 @@ func _next_owned(step: int) -> int:
 
 
 func _tick_timers(dt: float) -> void:
-	cooldown -= dt
+	_swap_cd = maxf(_swap_cd - dt, 0.0)
+	for id: String in _weapon_cd:
+		_weapon_cd[id] = maxf(_weapon_cd[id] - dt, 0.0)
 	dash_cd -= dt
 	invuln -= dt
 	_flash_t -= dt
@@ -806,7 +810,7 @@ func switch_weapon(id: String) -> void:
 		return
 	weapon_id = id
 	reload_t = 0.0
-	cooldown = maxf(cooldown, 0.12)
+	_swap_cd = 0.14
 	if evolution(id) != "":
 		game.fx.text(position + Vector2(0, -22), weapon_name(id), EVO_COLOR)
 	_set_gun_sprite()
@@ -844,6 +848,16 @@ func start_reload() -> void:
 				z.take_damage(damage, offset.normalized(), 95.0)
 		game.fx.dust(position, 10)
 		Sfx.play("slam", -10.0)
+	if _has_perk("reload_fire"):
+		var fire_dmg := 14.0 * damage_mult()
+		for z: Variant in game.zombies.duplicate():
+			var offset: Vector2 = z.position - position
+			if not z.dead and offset.length_squared() <= 46.0 * 46.0:
+				z.take_damage(fire_dmg, offset.normalized(), 40.0, true, "fire")
+				z.ignite(3.2)
+				game.fx.ember(z.center())
+		game.fx.ring(position, 46.0, 0.35, Color("#ff7830"))
+		Sfx.play("flame", -6.0)
 
 
 func _finish_reload() -> void:
@@ -869,7 +883,7 @@ func _try_fire() -> void:
 	# 无限弹药对回旋镖无效：手里没镖就是没镖
 	var free_shot := (buff_ammo_t > 0.0 or overdrive) and not returns
 	if int(st["mag"]) <= 0 and not free_shot:
-		cooldown = 0.18
+		_weapon_cd[weapon_id] = 0.18
 		if not returns:
 			Sfx.play("empty")
 			start_reload()
@@ -884,13 +898,16 @@ func _try_fire() -> void:
 		game.fx.text(position + Vector2(0, -24), "暴击！", Color("#ffe060"))
 	if not free_shot:
 		st["mag"] = int(st["mag"]) - 1
-	cooldown = float(s["cooldown"])
+	var interval := float(s["cooldown"])
 	if weapon_id == "arc":
-		cooldown /= volt_rate_mult
+		interval /= volt_rate_mult
 	if overdrive:
-		cooldown *= 0.70
+		interval *= 0.70
 	if evolution(weapon_id) == "pulse_minigun":
-		cooldown *= lerpf(1.0, 0.68, _minigun_spin)
+		interval *= lerpf(1.0, 0.68, _minigun_spin)
+	if _has_perk("chain_bounce"):
+		interval *= 1.136
+	_weapon_cd[weapon_id] = interval
 	var muzzle := muzzle_pos()
 	_fire_mode(s, muzzle, damage)
 	if bot == null and weapon_id in ["shotgun", "sniper", "grenade"]:
@@ -934,6 +951,7 @@ func _fire_mode(s: Dictionary, muzzle: Vector2, damage: float) -> void:
 			var saw := evo == "saw_rang"
 			game.ordnance.boomerang(muzzle, aim, float(s["speed"]), float(s["range"]), damage * (GameData.SAW_MULT if saw else 1.0), float(s["knock"]), saw)
 		_:
+			var shot: Variant = game.bullets.begin_shot()
 			var knock := float(s["knock"])
 			var life := float(s["life"])
 			var pierce := int(s["pierce"])
@@ -944,7 +962,7 @@ func _fire_mode(s: Dictionary, muzzle: Vector2, damage: float) -> void:
 				var offset := aim.orthogonal() * 2.5
 				var shot_velocity := aim * float(s["speed"]) * randf_range(0.92, 1.05)
 				for side: float in [-1.0, 1.0]:
-					game.bullets.fire(muzzle + offset * side, shot_velocity, damage * 1.25, knock, life, pierce + 1, Color("#ffe870"), true)
+					game.bullets.fire(muzzle + offset * side, shot_velocity, damage * 1.25, knock, life, pierce + 1, Color("#ffe870"), true, weapon_id, shot)
 				return
 			var color := Color(String(s["color"]))
 			var dragon := evo == "dragon_breath"
@@ -957,7 +975,7 @@ func _fire_mode(s: Dictionary, muzzle: Vector2, damage: float) -> void:
 			for i in int(s["pellets"]):
 				var d := aim.rotated(randf_range(-spread, spread))
 				var bullet_speed := float(s["speed"]) * randf_range(0.92, 1.05)
-				var b: Variant = game.bullets.fire(muzzle, d * bullet_speed, damage, knock, life, pierce, color, true)
+				var b: Variant = game.bullets.fire(muzzle, d * bullet_speed, damage, knock, life, pierce, color, true, weapon_id, shot)
 				b.chill = float(s.get("chill", 0.0))
 				b.buckshot = int(s["pellets"]) > 1
 				b.mine = evo == "frost_mine"
@@ -1044,7 +1062,7 @@ func _try_dash(move_input: Vector2) -> void:
 	dash_cd = dash_cd_base
 	invuln = maxf(invuln, DASH_TIME + 0.08)
 	if _has_perk("dash_arc"):
-		game.ordnance.arc(position + Vector2(0, -HAND_H), dash_dir, 96.0, 26.0 * damage_mult(), 3, 58.0, 18.0, false)
+		game.ordnance.arc(position + Vector2(0, -HAND_H), dash_dir, 96.0, 26.0 * damage_mult(), 3, 58.0, 18.0, false, false)
 	Sfx.play("dash")
 	game.fx.dust(position, 6)
 	if bot == null and Mobile.is_touch():
@@ -1052,7 +1070,7 @@ func _try_dash(move_input: Vector2) -> void:
 
 
 func take_damage(amount: float, attacker_pos: Variant = null) -> void:
-	if not alive or invuln > 0.0 or game.god_mode:
+	if not alive or invuln > 0.0 or game.god_mode or game._victory_locked:
 		return
 	var soaked := minf(armor, amount)
 	armor -= soaked
@@ -1077,7 +1095,7 @@ func take_damage(amount: float, attacker_pos: Variant = null) -> void:
 
 ## 酸液这类持续伤害不触发无敌帧。
 func take_dot(amount: float) -> void:
-	if not alive or game.god_mode or dash_t > 0.0:
+	if not alive or game.god_mode or game._victory_locked or dash_t > 0.0:
 		return
 	hp -= amount * dot_mult
 	game.hud.flash_dot()

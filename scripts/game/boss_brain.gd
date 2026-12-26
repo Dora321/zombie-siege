@@ -1,7 +1,7 @@
 extends "res://scripts/game/zombie_brain.gd"
 ## Boss：按 GameData.BOSSES 的配置分阶段出招。血量跌到阈值就锁血换阶段，一刀也跳不过去。
 ## 所有招式都先蓄力亮危险提示，时间到才结算。
-## 专属机制也在这里：覆甲阈值（hit_floor）、再生（regen）、钻地（burrow）、镜面反弹（reflect）。
+## 专属机制也在这里：覆甲（armored）、再生（regen）、钻地（burrow）、镜面反弹（reflect）。
 
 const CHANGE_T := 1.8
 const CHARGE_T := 1.0
@@ -61,8 +61,6 @@ const BANTER := {
 	"ironmech": ["铁幕上线！先试试你的火力！", "停车场征用了！", "散热风扇，转快点！"],
 }
 const EXPOSE_COLOR := Color("#ffe060")
-## 覆甲阈值不管这些来源：爆炸、狙击、回旋镖、霰弹、蓝焰、核弹、脚本直接扣血。
-const FLOOR_EXEMPT: Array[String] = ["blast", "beam", "rang", "saw", "buckshot", "blue_flame", "nuke", ""]
 ## 钻在地下时，这些直射打不到它（子弹从土堆上飞过去）。
 const DIRECT: Array[String] = ["bullet", "ice", "buckshot", "beam", "rang", "saw", "arc"]
 ## 镜面的克制：这些不看朝向（saw 是锯刃回旋，镜子弹不回）；直射从背后打进来也算。
@@ -111,6 +109,7 @@ var _brace := 0.0
 var _frost_aura_t := FROST_AURA_GAP
 var _rapid_hits := 0
 var _lane: Variant = null
+var _cast_zone: Variant = null
 # 配了 once 的招式本阶段放过没有
 var _phase_used := {}
 # 机制统计，死时打进机器人日志；_notes 记每类日志上次打印的时间
@@ -124,6 +123,8 @@ var _orb_dir := Vector2.DOWN
 var _regen_shown := 0.0
 var _regen_state := ""
 var _regen_ticks := 0
+var _regen_pause := 0.0
+var _phase_healed := 0.0
 # 钻地：_trail 是地下走过的土堆，出土后慢慢消失
 var _burrow_t := 0.0
 var _burrow_start := 0.0
@@ -193,9 +194,9 @@ func cloaked() -> bool:
 	return underground()
 
 
-## 有甲（覆甲巨像裸核之前）；淬火期间甲照样在，只是阈值不生效。
+## 有甲（覆甲巨像裸核之前）；淬火期间甲照样在，只是减伤不生效。
 func has_armor(_z: Variant) -> bool:
-	return float(spec.get("hit_floor", 0.0)) > 0.0 and not bool(phases[phase].get("bare", false))
+	return bool(spec.get("armored", false)) and not bool(phases[phase].get("bare", false))
 
 
 func _armored(z: Variant) -> bool:
@@ -244,7 +245,7 @@ func _apply_phase(z: Variant) -> void:
 
 
 ## src 是伤害来源，脚本直接扣血是空串。
-func absorb(z: Variant, amount: float, src := "") -> float:
+func absorb(z: Variant, amount: float, src := "", weapon_id := "") -> float:
 	if changing_t > 0.0:
 		return 0.0
 	if underground():
@@ -258,25 +259,28 @@ func absorb(z: Variant, amount: float, src := "") -> float:
 		amount *= 1.8
 	else:
 		amount *= _elemental_multiplier(z, src)
-	# 覆甲：小伤害只结算一成。先看原始伤害，护盾照常全额吃
-	var light := expose_t <= 0.0 and _armored(z) and not FLOOR_EXEMPT.has(src) and amount < float(spec["hit_floor"])
+	# 护盾先全额吸收，只有打到本体的部分受覆甲影响。
 	if shield > 0.0:
 		var soaked := minf(shield, amount)
 		shield -= soaked
 		amount -= soaked
 		if shield <= 0.0:
 			shield = 0.0
+			_regen_pause = GameData.REGEN_BREAK_TIME
 			z.game.fx.debris(z.center(), "wall")
 			z.game.fx.text(z.position + Vector2(0, -z.center_h * 2.0 - 8.0), "护盾破了", Color("#c0ff80"))
 			Sfx.play("shield_break", 0.0)
 		if amount <= 0.0:
 			return 0.0
-	if light:
-		amount *= float(spec.get("floor_mult", 0.1))
-		_count("floor")
-		z.cue("叮", z.CUE_DING)
-		_note("floor", "%s 的装甲挡下小伤害（累计 %d 次，来源 %s）" % [spec["title"], int(stats["floor"]), src])
-		_counter_tip(z, int(stats["floor"]) >= 6, "厚甲弹开！", "换霰弹、狙击、爆炸或蓝焰熔炉破甲", Color("#ffd080"))
+	if expose_t <= 0.0 and _armored(z):
+		var source := weapon_id if src == "bullet" and weapon_id != "" else src
+		var mult := float(GameData.ARMOR_MULT.get(source, 1.0))
+		if mult < 1.0:
+			amount *= mult
+			_count("armor")
+			if z.cue("叮", z.CUE_DING) and weapon_id != "":
+				z.game.hud.armor_ding()
+			_note("armor", "%s 覆甲减伤（累计 %d 次，来源 %s）" % [spec["title"], int(stats["armor"]), source])
 	return _phase_damage(z, amount * _guard)
 
 
@@ -350,7 +354,7 @@ func _phase_damage(z: Variant, amount: float) -> float:
 
 ## 覆甲被霰弹、狙击、榴弹、回旋镖打出满额（淬火时什么都算满额）；镜面被电弧、爆炸、火焰或从背后打中。
 func weak_hit(z: Variant, src: String, dir: Vector2) -> bool:
-	if has_armor(z) and src != "" and (FLOOR_EXEMPT.has(src) or z.quenched()):
+	if has_armor(z) and src != "" and (not GameData.ARMOR_MULT.has(src) or z.quenched()):
 		_count("weak")
 		return true
 	if bool(spec.get("reflect", false)) and (MIRROR_WEAK.has(src) or (MIRROR_BACK.has(src) and dir.dot(face) >= MIRROR_FRONT)):
@@ -361,16 +365,17 @@ func weak_hit(z: Variant, src: String, dir: Vector2) -> bool:
 
 func _begin_change(z: Variant) -> void:
 	phase += 1
+	_phase_healed = 0.0
+	_regen_shown = 0.0
+	_regen_ticks = 0
 	changing_t = CHANGE_T
-	if _act in ["emp_pulse", "frost_ring"]:
-		z.game.hazards.cancel_cast(z)
 	_act = ""
 	_chain = 0
 	_breakable = false
 	_phase_used.clear()
 	aura_t = 0.0
 	_surface(z)
-	_drop_lane(z)
+	_cancel_warning(z)
 	z._charge_t = 0.0
 	z._pose = -1
 	shield = 0.0
@@ -391,8 +396,7 @@ func trigger_expose(z: Node2D, seconds := 3.0, reason := "破防！") -> void:
 	_chain = 0
 	_breakable = false
 	aura_t = 0.0
-	_drop_lane(z)
-	z.game.hazards.cancel_cast(z)
+	_cancel_warning(z)
 	z._end_charge()
 	z._pose = -1
 	if changing_t <= 0.0:
@@ -437,7 +441,7 @@ func on_stun(z: Variant, charging := false) -> void:
 	_act = ""
 	_chain = 0
 	z._pose = -1
-	_drop_lane(z)
+	_cancel_warning(z)
 
 
 ## 霰弹的击退 Boss 几乎不吃，但连冲蓄力时按原始击退累计，攒够就打断。
@@ -465,9 +469,8 @@ func _interrupt(z: Variant, by: String) -> void:
 	var emp := _act == "emp_pulse"
 	if emp:
 		# 危险区可能已在这一帧先于 Boss 的动作计时结算。
-		if not z.game.hazards.emp_pending(z):
+		if not z.game.hazards.zones.has(_cast_zone):
 			return
-		z.game.hazards.clear_owner(z)
 		trigger_expose(z, 3.0, "脉冲短路破防！")
 	else:
 		trigger_expose(z, 2.0, "打断破防！")
@@ -478,14 +481,18 @@ func _interrupt(z: Variant, by: String) -> void:
 	Harness.note("%s 的%s被%s打断（第 %d 阶段）" % [spec["title"], "电磁脉冲" if emp else "连冲", by, phase + 1])
 
 
-## 蓄力被取消时，地上的冲撞通道也一起撤掉。
-func _drop_lane(z: Variant) -> void:
+## 只取消这次蓄力的区域，已抛出的落石等独立结算。
+func _cancel_warning(z: Variant) -> void:
+	if _cast_zone != null:
+		z.game.hazards.zones.erase(_cast_zone)
+		_cast_zone = null
 	if _lane != null:
 		z.game.hazards.lanes.erase(_lane)
 		_lane = null
 
 
 func on_die(z: Variant) -> void:
+	_cancel_warning(z)
 	if not stats.is_empty():
 		var parts: Array[String] = []
 		for key: String in stats.keys():
@@ -538,17 +545,20 @@ func _tick_regen(z: Variant, dt: float) -> void:
 	var rate := float(phases[phase].get("regen", spec.get("regen", 0.0)))
 	if rate <= 0.0:
 		return
-	if z._chill_t > 0.0 or z._burn_t > 0.0:
+	var remaining: float = z.max_hp * GameData.REGEN_PHASE_LIMIT - _phase_healed
+	_regen_pause = maxf(_regen_pause - dt, 0.0)
+	if remaining <= 0.0001 or _regen_pause > 0.0 or z._chill_t > 0.0 or z._burn_t > 0.0:
 		_regen_state = "off"
 		_regen_ticks = 0
 		_count("regen_blocked_s", dt)
-		_note("regen_off", "%s 的再生被%s压住" % [spec["title"], "冰" if z._chill_t > 0.0 else "火"])
+		_note("regen_off", "%s 再生暂停，本阶段还能回复 %d 血" % [spec["title"], roundi(remaining)])
 		return
 	_regen_state = "on"
 	var cap: float = float(phases[phase]["at"]) * z.max_hp
 	if changing_t > 0.0 or expose_t > 0.0 or z.hp >= cap:
 		return
-	var gain: float = minf(rate * z.max_hp * dt, cap - z.hp)
+	var gain: float = minf(rate * z.max_hp * dt, minf(cap - z.hp, remaining))
+	_phase_healed += gain
 	z.hp += gain
 	_count("regen_hp", gain)
 	_regen_shown += gain
@@ -634,6 +644,17 @@ func _burrow_dir(z: Variant, player_ok: bool) -> Vector2:
 	return z.position.direction_to(map.cell_center(nxt))
 
 
+func winding_up_charge() -> bool:
+	return _act in ["charge", "charge2"]
+
+
+func finish_charge(z: Variant) -> void:
+	z._end_charge()
+	if _chain > 0 and not z.dead and changing_t <= 0.0:
+		_chain -= 1
+		_begin_move(z, "charge", true)
+
+
 func decide(z: Variant, dt: float, player_ok: bool) -> Variant:
 	if changing_t > 0.0:
 		changing_t -= dt
@@ -661,18 +682,12 @@ func decide(z: Variant, dt: float, player_ok: bool) -> Variant:
 		z._speed_mult = float(phases[phase].get("speed", 1.0)) * BURROW_SPEED
 		return dir
 	if z._charge_t > 0.0:
-		z._charge_t -= dt
-		if z._charge_t <= 0.0 or z._charge_impact(player_ok):
-			z._end_charge()
-			if _chain > 0:
-				_chain -= 1
-				_begin_move(z, "charge", true)
-			return Vector2.ZERO
 		return z._charge_dir
 	if _act != "":
 		_act_t -= dt
 		if _act_t <= 0.0:
 			var act := _act
+			_cast_zone = null
 			_act = ""
 			z._pose = -1
 			_fire_move(z, act, player_ok)
@@ -784,6 +799,7 @@ func _can_use(z: Variant, move: String, d: float) -> bool:
 ## 蓄力开始：亮红圈和闪光，招式的落点此时就定了，玩家有时间躲。
 ## follow 表示这是连冲的第二段蓄力。
 func _begin_move(z: Variant, move: String, follow := false) -> void:
+	_cancel_warning(z)
 	var warn: float = MOVE_WARN[move]
 	_act = move
 	_act_t = warn
@@ -817,20 +833,24 @@ func _begin_move(z: Variant, move: String, follow := false) -> void:
 				_chain = 1
 			var player: Variant = z.game.player
 			z._charge_dir = z.position.direction_to(player.position if player.alive else z.game.base.position)
-			_lane = hazards.lane(z.position, z._charge_dir, z.charge_speed() * CHARGE_T, 16.0, warn)
+			if z._charge_dir == Vector2.ZERO:
+				z._charge_dir = Vector2.RIGHT
+			_lane = hazards.lane(z.position, z._charge_dir, z.charge_speed() * CHARGE_T, z.charge_radius() * 2.0, warn)
+			if z.game.wave == 2 and not z.game.boss_rush:
+				z.game.hud.tip_once("charge", "侧向冲刺躲开红框" if Mobile.is_touch() else "按空格侧向冲刺，躲开红框")
 			Sfx.play("charge_warn", 0.0)
 		"slam":
-			hazards.slam(z.position, SLAM_R * float(spec.get("slam_scale", 1.0)), z._damage * 1.2, warn, z)
+			_cast_zone = hazards.slam(z.position, SLAM_R * float(spec.get("slam_scale", 1.0)), z._damage * 1.2, warn, z)
 			Sfx.play("charge_warn", -2.0)
 		"wave":
 			# 掘地领主用高对比黄圈，断电时也看得清。
-			hazards.warn_ring(z.position, 34.0, warn, z, "dig" if spec.has("burrow") else "")
+			_cast_zone = hazards.warn_ring(z.position, 34.0, warn, z, "dig" if spec.has("burrow") else "")
 			Sfx.play("charge_warn", 0.0)
 		"frost_ring":
-			hazards.frost_ring(z.position, WAVE_REACH, warn, z._damage * 0.7, z)
+			_cast_zone = hazards.frost_ring(z.position, WAVE_REACH, warn, z._damage * 0.7, z)
 			Sfx.play("cryo", -3.0)
 		"emp_pulse":
-			hazards.emp_pulse(z.position, EMP_R, warn, z)
+			_cast_zone = hazards.emp_pulse(z.position, EMP_R, warn, z)
 			Sfx.play("charge_warn", -2.0)
 		"shield":
 			z.game.fx.ring(z.center(), 36.0, warn, Color("#a0ff70"))
@@ -842,11 +862,11 @@ func _begin_move(z: Variant, move: String, follow := false) -> void:
 			z.game.fx.ring(z.center(), 200.0, warn, Color("#ff5070"))
 			Sfx.play("charge_warn", -2.0)
 		"burrow":
-			hazards.warn_ring(z.position, 24.0, warn, z, "dig")
+			_cast_zone = hazards.warn_ring(z.position, 24.0, warn, z, "dig")
 			z.game.fx.dust(z.position, 8)
 			Sfx.play("rock_fall", -6.0)
 		"emerge_slam":
-			hazards.slam(z.position, SLAM_R * float(spec.get("slam_scale", 1.0)), z._damage * 1.3, warn, z, "dig")
+			_cast_zone = hazards.slam(z.position, SLAM_R * float(spec.get("slam_scale", 1.0)), z._damage * 1.3, warn, z, "dig")
 			Sfx.play("charge_warn", 0.0)
 		"reflect_aura":
 			z.game.fx.ring(z.center(), 30.0, warn, Color("#ff4060"))

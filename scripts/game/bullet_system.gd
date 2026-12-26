@@ -5,7 +5,14 @@ extends Node2D
 const GROUND_OFFSET := Vector2(0, 7)
 const ACID_DPS := 6.0
 
+## 一次扳机共享同一个引用，最后一颗弹丸消失时自动释放。
+class Shot:
+	var hit := false
+
+
 class Bullet:
+	var weapon_id: String
+	var shot: Shot
 	var pos: Vector2
 	var vel: Vector2
 	var life: float
@@ -21,6 +28,8 @@ class Bullet:
 	var buckshot := false
 	## 冰封雷（进化冰冻枪）：命中时在目标身上挂一颗冰雷。
 	var mine := false
+	## 弹射弹头生成的二次子弹，避免无限递归。
+	var bounced := false
 	var hits: Array = []
 
 
@@ -52,7 +61,21 @@ func setup(g: Node, m: Node2D) -> void:
 	map = m
 
 
-func fire(pos: Vector2, vel: Vector2, damage: float, knock: float, life: float, pierce: int, color: Color, from_player: bool) -> Bullet:
+func begin_shot() -> Shot:
+	shots_fired += 1
+	return Shot.new()
+
+
+func record_hit(shot: Shot) -> void:
+	if shot == null:
+		return
+	if not shot.hit:
+		shot.hit = true
+		shots_hit += 1
+	game.on_bullet_hit()
+
+
+func fire(pos: Vector2, vel: Vector2, damage: float, knock: float, life: float, pierce: int, color: Color, from_player: bool, weapon_id := "", shot: Shot = null) -> Bullet:
 	var b := Bullet.new()
 	b.pos = pos
 	b.vel = vel
@@ -62,9 +85,10 @@ func fire(pos: Vector2, vel: Vector2, damage: float, knock: float, life: float, 
 	b.pierce = pierce
 	b.color = color
 	b.from_player = from_player
-	bullets.append(b)
+	b.weapon_id = weapon_id
 	if from_player:
-		shots_fired += 1
+		b.shot = shot if shot != null else begin_shot()
+	bullets.append(b)
 	return b
 
 
@@ -136,9 +160,7 @@ func _step_bullet(b: Bullet, dt: float) -> bool:
 		var orb: Variant = orb_hit["orb"]
 		if game.hazards.damage_orb(orb, b.damage, element):
 			b.hits.append(orb)
-			if b.from_player:
-				shots_hit += 1
-			game.on_bullet_hit()
+			record_hit(b.shot)
 			b.pierce -= 1
 			if b.pierce < 0:
 				return false
@@ -152,7 +174,8 @@ func _step_bullet(b: Bullet, dt: float) -> bool:
 		var src := "buckshot" if b.buckshot else ("ice" if b.chill > 0.0 else "bullet")
 		# 元素弹能打断反向蓄力，包括镜面女皇的正面。
 		if b.chill > 0.0 or b.burn:
-			best.counter_boss_cast("ice" if b.chill > 0.0 else "fire")
+			if best.counter_boss_cast("ice" if b.chill > 0.0 else "fire"):
+				record_hit(b.shot)
 			if best.dead:
 				return false
 		# 镜面女皇正面：子弹被弹回去
@@ -170,7 +193,31 @@ func _step_bullet(b: Bullet, dt: float) -> bool:
 		# 炮塔打被冻僵尸有额外加成，鼓励玩家先控场再让炮塔收割
 		if not b.from_player:
 			damage *= best.vulnerability()
-		best.take_damage(damage, dir, b.knock, true, src)
+		# 穿甲暴击词条：20% 概率打出 1.55 倍暴击，对覆甲目标额外穿甲
+		if b.from_player and game.has_perk("crit_pierce") and randf() < 0.20:
+			damage *= 1.55
+			if best.armored():
+				damage *= 1.45
+			game.fx.text(best.center() + Vector2(0, -14), "穿甲暴击", Color("#ffe870"))
+		if best.take_damage(damage, dir, b.knock, true, src, "", b.weapon_id):
+			record_hit(b.shot)
+		# 弹射弹头词条：实弹命中后向附近另一只僵尸弹射 1 次（65%伤害）
+		if b.from_player and not b.bounced and game.has_perk("chain_bounce"):
+			var bounce_target: Variant = null
+			var bounce_best_d2 := 78.0 * 78.0
+			var origin: Vector2 = best.center()
+			for other: Variant in game.zombies_near(origin, 78.0):
+				if other == best or other.dead or other.burrowed or b.hits.has(other):
+					continue
+				var d2 := origin.distance_squared_to(other.center())
+				if d2 < bounce_best_d2:
+					bounce_best_d2 = d2
+					bounce_target = other
+			if bounce_target != null:
+				var bdir: Vector2 = (bounce_target.center() - origin).normalized()
+				var nb: Bullet = fire(origin, bdir * b.vel.length(), b.damage * 0.65, b.knock * 0.6, 0.28, 0, Color("#ffe060"), true, b.weapon_id, b.shot)
+				nb.bounced = true
+				nb.hits.append(best)
 		if b.buckshot:
 			best.buckshot_hit(b.knock)
 		if b.chill > 0.0:
@@ -181,9 +228,6 @@ func _step_bullet(b: Bullet, dt: float) -> bool:
 			game.fx.ember(best.center())
 		if b.mine:
 			game.ordnance.plant_mine(best, damage)
-		if b.from_player:
-			shots_hit += 1
-		game.on_bullet_hit()
 		b.pierce -= 1
 		if b.pierce < 0:
 			return false
@@ -198,9 +242,11 @@ func _update_spits(dt: float) -> void:
 		var s := spits[i]
 		s.t += dt
 		if s.t >= s.dur:
-			_spit_land(s)
 			spits[i] = spits[spits.size() - 1]
 			spits.pop_back()
+			_spit_land(s)
+			if game._victory_locked:
+				return
 		i -= 1
 
 

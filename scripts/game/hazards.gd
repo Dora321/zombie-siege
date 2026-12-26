@@ -131,7 +131,7 @@ func _exit_tree() -> void:
 	_end_player_chill()
 
 
-## 施法者死亡或电磁脉冲被打断时，撤掉它所有未结算的招式。
+## 施法者死亡时，撤掉它所有未结算的招式。
 func clear_owner(owner_node: Variant) -> void:
 	var i := zones.size() - 1
 	while i >= 0:
@@ -141,13 +141,6 @@ func clear_owner(owner_node: Variant) -> void:
 	for orb: Orb in orbs.duplicate():
 		if orb.owner_ref == owner_node:
 			orbs.erase(orb)
-
-
-## 取消仍在蓄力的地面预警。已经发射的球和空投继续飞行。
-func cancel_cast(owner_node: Variant) -> void:
-	for z: Zone in zones.duplicate():
-		if z.owner_ref == owner_node and z.kind in ["slam", "warn", "emp_pulse", "frost_ring"]:
-			zones.erase(z)
 
 
 func spawn_orb(kind: String, pos: Vector2, dir: Vector2, hp: float, damage: float, owner_node: Variant) -> Orb:
@@ -242,8 +235,10 @@ func _zone(kind: String, pos: Vector2, r: float, windup: float, damage: float, o
 	return z
 
 
-func slam(pos: Vector2, r: float, damage: float, windup: float, owner_node: Variant, tone := "") -> void:
-	_zone("slam", pos, r, windup, damage, owner_node).tone = tone
+func slam(pos: Vector2, r: float, damage: float, windup: float, owner_node: Variant, tone := "") -> Zone:
+	var zone := _zone("slam", pos, r, windup, damage, owner_node)
+	zone.tone = tone
+	return zone
 
 
 ## 从 from 抛过来的石头；from 为 null 时从天而降。
@@ -281,19 +276,12 @@ func bungee_drop(pos: Vector2, delay: float, spawn_kind: String, owner_node: Var
 	_zone("bungee", at, BUNGEE_R, delay, 0.0, owner_node).spawn_kind = spawn_kind
 
 
-func emp_pulse(pos: Vector2, r: float, delay: float, owner_node: Variant) -> void:
-	_zone("emp_pulse", pos, r, delay, 16.0, owner_node)
+func emp_pulse(pos: Vector2, r: float, delay: float, owner_node: Variant) -> Zone:
+	return _zone("emp_pulse", pos, r, delay, 16.0, owner_node)
 
 
-func emp_pending(owner_node: Variant) -> bool:
-	for z: Zone in zones:
-		if z.owner_ref == owner_node and z.kind == "emp_pulse":
-			return true
-	return false
-
-
-func frost_ring(pos: Vector2, r: float, delay: float, damage: float, owner_node: Variant) -> void:
-	_zone("frost_ring", pos, r, delay, damage, owner_node)
+func frost_ring(pos: Vector2, r: float, delay: float, damage: float, owner_node: Variant) -> Zone:
+	return _zone("frost_ring", pos, r, delay, damage, owner_node)
 
 
 func thaw_turrets() -> void:
@@ -305,8 +293,10 @@ func _inside_map(pos: Vector2) -> Vector2:
 
 
 ## 只是预警圈（比如冲击波起手），落地时什么都不做。
-func warn_ring(pos: Vector2, r: float, windup: float, owner_node: Variant, tone := "") -> void:
-	_zone("warn", pos, r, windup, 0.0, owner_node).tone = tone
+func warn_ring(pos: Vector2, r: float, windup: float, owner_node: Variant, tone := "") -> Zone:
+	var zone := _zone("warn", pos, r, windup, 0.0, owner_node)
+	zone.tone = tone
+	return zone
 
 
 ## 返回通道本身，蓄力被打断时施法者可以把它撤掉。
@@ -690,12 +680,16 @@ func _draw_lane(l: Lane) -> void:
 	var ratio := 1.0 - clampf(l.t / l.dur, 0.0, 1.0)
 	var dir := l.from.direction_to(l.to)
 	var side := dir.orthogonal() * l.width * 0.5
-	var far := l.from.lerp(l.to, clampf(ratio * 1.6, 0.0, 1.0))
-	var pts := PackedVector2Array([l.from + side, far + side, far - side, l.from - side])
+	# 两端各一段半圆，与扫掠碰撞共用完整的胶囊边界。
+	var pts := PackedVector2Array()
+	for k in 17:
+		pts.append(l.to + side.rotated(PI * k / 16.0))
+	for k in 17:
+		pts.append(l.from - side.rotated(PI * k / 16.0))
 	draw_colored_polygon(pts, Color(1.0, 0.15, 0.1, 0.16 + ratio * 0.16))
 	var edge := Color("#fff0c0") if ratio > 0.7 and int(l.t * 18.0) % 2 == 0 else Color("#ff3020")
-	draw_line(l.from + side, l.to + side, edge, 1.0)
-	draw_line(l.from - side, l.to - side, edge, 1.0)
+	pts.append(pts[0])
+	draw_polyline(pts, edge, 1.0)
 	# 指向箭头顺着冲撞方向流动
 	var length := l.from.distance_to(l.to)
 	for k in range(0, int(length), 32):

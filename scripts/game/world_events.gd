@@ -9,6 +9,18 @@ class Crate:
 	var age: float
 
 
+## 限时战术空投信号圈：远离基地刷出，玩家需在圈内坚守 3 秒开启，制造守家与出击的博弈。
+class SignalDrop:
+	var pos: Vector2
+	var expire_t: float
+	var max_expire: float
+	var hold_t: float
+	var radius: float
+
+
+const SIGNAL_HOLD_TIME := 3.0
+const SIGNAL_EXPIRE_TIME := 22.0
+const SIGNAL_RADIUS := 26.0
 const FALL_TIME := 2.6
 const FADE_SPEED := 0.8
 const PICKUP_R := 14.0
@@ -53,6 +65,8 @@ var enabled := true
 var forced := ""
 var weather := ""
 var crates: Array[Crate] = []
+var signal_drop: SignalDrop = null
+var _signal_sched_t := -1.0
 var jam_t := 0.0
 var overclock_t := 0.0
 
@@ -187,6 +201,11 @@ func on_countdown(wave: int) -> void:
 func on_combat() -> void:
 	if _incident != "" and _incident != "vanguard":
 		_incident_t = _rng.randf_range(INCIDENT_DELAY.x, INCIDENT_DELAY.y)
+	# 第 3 波起逢奇数波在战斗中段刷出远离基地的限时抢空投信号圈
+	signal_drop = null
+	_signal_sched_t = -1.0
+	if enabled and not game.boss_rush and game.wave >= 3 and game.wave % 2 == 1:
+		_signal_sched_t = _rng.randf_range(10.0, 15.0)
 
 
 ## 波次结束：天气散去、没发生的突发取消。地上的补给箱留着，商店里不计时。
@@ -194,6 +213,8 @@ func on_wave_cleared() -> void:
 	_incident = ""
 	_incident_t = -1.0
 	_warn_t = -1.0
+	signal_drop = null
+	_signal_sched_t = -1.0
 	jam_t = 0.0
 	overclock_t = 0.0
 	_clear_weather()
@@ -402,6 +423,7 @@ func _physics_process(dt: float) -> void:
 	_tick_incident(dt)
 	if game.player_can_act():
 		_tick_crates(dt)
+		_tick_signal_drop(dt)
 	_tick_jam(dt)
 	if _plane_t >= 0.0:
 		_plane_t += dt
@@ -414,7 +436,7 @@ func _physics_process(dt: float) -> void:
 			_thunder_t = _rng.randf_range(9.0, 18.0)
 			game.hud.screen_flash(0.16, Color("#c8dcff"))
 			Sfx.play("explode", -18.0, 0.25)
-	if not crates.is_empty() or _plane_t >= 0.0 or weather == "storm":
+	if not crates.is_empty() or signal_drop != null or _plane_t >= 0.0 or weather == "storm":
 		queue_redraw()
 	_sky.queue_redraw()
 
@@ -505,9 +527,91 @@ func veil_alpha() -> float:
 # 绘制
 # ---------------------------------------------------------------------------
 
+func _spawn_signal_drop() -> void:
+	var base_pos: Vector2 = game.base.position if game.base != null else Vector2(map.PIXEL_W * 0.5, map.PIXEL_H * 0.5)
+	var chosen: Vector2 = map.edge_spot(_rng, base_pos)
+	# 尝试挑选远离基地 (>=110px) 且远离边界的空地
+	for _i in 18:
+		var cx := _rng.randi_range(3, map.W - 4)
+		var cy := _rng.randi_range(3, map.H - 4)
+		var cell: int = cy * int(map.W) + cx
+		if not map.blocks(cell, map.BLOCK_PLAYER):
+			var p: Vector2 = map.cell_center(cell)
+			if p.distance_to(base_pos) >= 110.0:
+				chosen = p
+				break
+	var sd := SignalDrop.new()
+	sd.pos = chosen
+	sd.expire_t = SIGNAL_EXPIRE_TIME
+	sd.max_expire = SIGNAL_EXPIRE_TIME
+	sd.hold_t = 0.0
+	sd.radius = SIGNAL_RADIUS
+	signal_drop = sd
+	_start_plane()
+	game.hud.tip_once("airdrop_signal", "限时战术空投已落地！冲进信号圈坚守 3 秒抢高阶补给")
+	Harness.note("战术空投信号圈刷出（第 %d 波）" % game.wave)
+
+
+func _tick_signal_drop(dt: float) -> void:
+	if game.state == game.State.COMBAT and _signal_sched_t >= 0.0:
+		_signal_sched_t -= dt
+		if _signal_sched_t < 0.0:
+			_spawn_signal_drop()
+	if signal_drop == null:
+		return
+	var sd := signal_drop
+	sd.expire_t -= dt
+	if sd.expire_t <= 0.0:
+		game.fx.text(sd.pos + Vector2(0, -14), "空投已失效", Color("#a09890"))
+		signal_drop = null
+		return
+	var p: Variant = game.player
+	if p != null and p.alive and p.position.distance_to(sd.pos) <= sd.radius:
+		sd.hold_t += dt
+		if sd.hold_t >= SIGNAL_HOLD_TIME:
+			_claim_signal_drop(sd)
+			signal_drop = null
+	else:
+		sd.hold_t = maxf(0.0, sd.hold_t - dt * 0.6)
+
+
+func _claim_signal_drop(sd: SignalDrop) -> void:
+	var bonus_coins: int = 90 + int(game.wave) * 8
+	game.add_coins(bonus_coins)
+	var p: Variant = game.player
+	if p != null:
+		p.heal(25.0)
+		p.armor = minf(GameData.ARMOR_MAX, p.armor + 15.0)
+		for wid: String in p.owned_weapons():
+			var spec: Dictionary = GameData.WEAPONS[wid]
+			if spec.has("ammo_pack"):
+				p.weapon_state[wid]["reserve"] = int(p.weapon_state[wid]["reserve"]) + int(spec["ammo_pack"])
+	var extra_note := "金币+%d 弹药补满 护甲+15" % bonus_coins
+	if game.has_method("on_signal_airdrop_claimed"):
+		var perk_name: String = game.on_signal_airdrop_claimed()
+		if perk_name != "":
+			extra_note += " 免费改装:" + perk_name
+	game.fx.ring(sd.pos, sd.radius + 10.0, 0.45, Color("#ffe060"))
+	game.fx.text(sd.pos + Vector2(0, -18), "空投到手！", Color("#ffe060"))
+	game.hud.announce("抢下战术空投！", extra_note, 2.2)
+	Sfx.play("pickup", 0.0, 0.15)
+
+
 func _draw() -> void:
 	if _wet_on:
 		_draw_puddles()
+	if signal_drop != null:
+		var sd := signal_drop
+		var pulse := 0.55 + 0.35 * sin(_clock * 6.0)
+		var ring_col := Color(0.4, 1.0, 0.55, 0.85) if sd.hold_t > 0.0 else Color(1.0, 0.84, 0.28, pulse)
+		draw_circle(sd.pos, sd.radius, Color(ring_col.r, ring_col.g, ring_col.b, 0.12))
+		draw_arc(sd.pos, sd.radius, 0.0, TAU, 32, ring_col, 1.5)
+		if sd.hold_t > 0.0:
+			var pct := clampf(sd.hold_t / SIGNAL_HOLD_TIME, 0.0, 1.0)
+			draw_arc(sd.pos, sd.radius - 3.0, -PI * 0.5, -PI * 0.5 + TAU * pct, 28, Color("#70ff88"), 2.5)
+		var tex := Art.supply_tex
+		draw_texture(tex, (sd.pos - Vector2(tex.get_width() * 0.5, tex.get_height() - 3.0)).round())
+		Art.draw_text(self, "空投 %ds" % ceili(sd.expire_t), sd.pos + Vector2(0, -sd.radius - 13.0), 12, Color("#ffe878"), 1)
 	for c in crates:
 		if c.fall > 0.0:
 			# 还在天上：地上只有影子和落点圈

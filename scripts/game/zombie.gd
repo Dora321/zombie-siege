@@ -206,6 +206,11 @@ func _physics_process(dt: float) -> void:
 
 	var move_dir := _decide(dt)
 	var spd: float = _speed * _speed_mult * game.events.zombie_speed_at(position)
+	if not is_boss and game.has_method("tick_wire_at") and game.tick_wire_at(position, dt):
+		spd *= GameData.WIRE_SLOW
+		take_tick(GameData.WIRE_DPS * dt, "wire")
+		if dead:
+			return
 	if _rally_t > 0.0:
 		spd *= RALLY_SPEED
 	if _stagger_t > 0.0:
@@ -216,7 +221,18 @@ func _physics_process(dt: float) -> void:
 		spd = charge_speed()
 	var motion: Vector2 = move_dir * spd + _sep * 34.0 + _knock
 	var before := position
-	_move_by(motion * dt)
+	if _charge_t > 0.0:
+		# 从预警起点沿锁定方向直冲，不受击退、挤推或贴墙滑动影响。
+		var step := _charge_dir * spd * minf(dt, _charge_t)
+		_move_by(step)
+		var blocked := not position.is_equal_approx(before + step)
+		if blocked:
+			position = before
+		_charge_t -= dt
+		if _charge_impact(game.player.alive, before) or blocked or _charge_t <= 0.00001:
+			_brain.finish_charge(self)
+	elif not is_boss or not _brain.winding_up_charge():
+		_move_by(motion * dt)
 	_knock = _knock.lerp(Vector2.ZERO, clampf(9.0 * dt, 0.0, 1.0))
 	var moved := (position - before).length()
 	if not flying:
@@ -276,14 +292,15 @@ func buckshot_hit(knock: float) -> void:
 
 ## 头顶飘一个克制反馈字：灰色「叮」是被挡住了，橙色「弱点！」是打对了。
 ## force 用在碎冰、淬火这种状态变化上，不吃节流。
-func cue(text: String, color: Color, repeat := CUE_REPEAT, force := false) -> void:
+func cue(text: String, color: Color, repeat := CUE_REPEAT, force := false) -> bool:
 	if not force and (_cue_t > 0.0 or (text == _cue_last and _cue_last_t > 0.0)):
-		return
+		return false
 	_cue_t = CUE_GAP
 	_cue_last = text
 	_cue_last_t = repeat
 	game.fx.text(position + Vector2(0, -center_h * 2.0 - 8.0), text, color)
 	game.count_cue(text)
+	return true
 
 
 func flash_warn(seconds: float) -> void:
@@ -450,9 +467,16 @@ func _decide(dt: float) -> Vector2:
 	return position.direction_to(target_pos)
 
 
+func charge_radius() -> float:
+	return hit_r + 8.0
+
+
 ## 冲锋撞到玩家或建筑时结算伤害，返回是否撞上了。
-func _charge_impact(player_ok: bool) -> bool:
-	if player_ok and position.distance_to(game.player.position) < hit_r + 8.0:
+func _charge_impact(player_ok: bool, from: Vector2) -> bool:
+	var closest := position
+	if player_ok and from != position:
+		closest = Geometry2D.get_closest_point_to_segment(game.player.position, from, position)
+	if player_ok and closest.distance_to(game.player.position) <= charge_radius():
 		game.player.take_damage(_damage * 1.5, position)
 		return true
 	var ahead: int = map.cell_of(position + _charge_dir * (BOX_R + 4.0))
@@ -590,6 +614,17 @@ func apply_chill(amount: float) -> void:
 func _quench() -> void:
 	var fresh := not quenched()
 	_quench_t = maxf(_quench_t, GameData.QUENCH_TIME)
+	if fresh and game.has_method("record_synergy"):
+		game.record_synergy("quench")
+	if fresh and game.has_perk("quench_surge"):
+		hp -= 45.0
+		game.fx.number(center() + Vector2(0, -10), 45, Color("#ffaa60"))
+		game.fx.ring(center(), 30.0, 0.3, Color("#ffaa60"))
+		if game.player != null and game.player.alive:
+			game.player.armor = minf(GameData.ARMOR_MAX, game.player.armor + 4.0)
+		if hp <= 0.0 and not dead:
+			_die(Vector2.UP)
+			return
 	if kind == "magma":
 		if fresh:
 			cue("淬火", CUE_QUENCH, CUE_REPEAT, true)
@@ -608,10 +643,21 @@ func _shatter() -> void:
 	if _shatter_t >= 0.0:
 		return
 	_shatter_t = GameData.SHATTER_GRACE
+	if game.has_method("record_synergy"):
+		game.record_synergy("shatter")
 	cue("碎冰", CUE_SHATTER, CUE_REPEAT, true)
 	game.fx.frost(center())
 	game.fx.debris(center(), "wall")
 	Sfx.play("shield_break", -2.0, 0.25)
+	if game.has_perk("shatter_blast"):
+		var origin := center()
+		var dmg: float = 28.0 * (float(game.player.damage_mult()) if game.player != null else 1.0)
+		game.fx.ring(origin, 42.0, 0.35, Color("#80f0ff"))
+		for other: Variant in game.zombies_near(origin, 42.0):
+			if other == self or other.dead or other.burrowed:
+				continue
+			other.take_damage(dmg, (other.center() - origin).normalized(), 65.0, true, "ice")
+			other.apply_chill(0.65)
 
 
 func stun(seconds: float) -> void:
@@ -655,9 +701,9 @@ func _status_bonus() -> float:
 
 
 ## 火焰这类高频小伤害：不飘血不出声，攒够才飘一次字。
-func take_tick(amount: float, src := "tick") -> void:
-	if dead:
-		return
+func take_tick(amount: float, src := "tick") -> bool:
+	if dead or amount <= 0.0:
+		return false
 	var dealt := amount * vulnerability()
 	_calm_t = GameData.REGEN_DELAY
 	if _brain != null:
@@ -673,6 +719,7 @@ func take_tick(amount: float, src := "tick") -> void:
 		_flash_t = 0.05
 	if hp <= 0.0:
 		_die(Vector2.UP)
+	return dealt > 0.0
 
 
 func _tick_status(dt: float) -> void:
@@ -738,13 +785,13 @@ func _tick_regen(dt: float) -> void:
 
 ## 子弹、爆炸都走这里。src 标明伤害来源（bullet/ice/buckshot/beam/arc/rang/blast/nuke），
 ## Boss 的覆甲、钻地要看它；蓝焰用 blue_flame，脚本直接扣血留空。
-func take_damage(amount: float, dir: Vector2, knock: float, show_number := true, src := "", element := "") -> void:
-	if dead:
-		return
+func take_damage(amount: float, dir: Vector2, knock: float, show_number := true, src := "", element := "", weapon_id := "") -> bool:
+	if dead or amount <= 0.0:
+		return false
 	if src == "blast" and amount > 0.0:
 		counter_boss_cast(element if element != "" else "blast")
 		if dead:
-			return
+			return false
 	var frozen := _frozen_t > 0.0
 	_calm_t = GameData.REGEN_DELAY
 	if src != "orb_backlash":
@@ -756,7 +803,7 @@ func take_damage(amount: float, dir: Vector2, knock: float, show_number := true,
 		overkill = true
 		no_blast = true
 	elif _brain != null:
-		amount = _brain.absorb(self, amount, src)
+		amount = _brain.absorb(self, amount, src, weapon_id)
 		if kind == "voltking" and src == "beam":
 			_brain.on_emp_hit(self, knock, "狙击")
 		_brain.on_hit(self)
@@ -765,7 +812,7 @@ func take_damage(amount: float, dir: Vector2, knock: float, show_number := true,
 			_flash_t = 0.04
 			game.fx.spark(center())
 			Sfx.play("shield_block", -9.0, 0.15)
-			return
+			return false
 	hp -= amount
 	_flash_t = 0.07
 	_stagger_t = 0.1
@@ -786,6 +833,7 @@ func take_damage(amount: float, dir: Vector2, knock: float, show_number := true,
 	Sfx.play("hit", -8.0)
 	if hp <= 0.0:
 		_die(dir)
+	return true
 
 
 func _die(dir: Vector2) -> void:

@@ -32,7 +32,7 @@ func open() -> void:
 		title_label.modulate = Color("#ff985e")
 	reason_label.text = game.end_reason
 	var fired: int = game.bullets.shots_fired
-	var accuracy := 0 if fired == 0 else roundi(float(game.bullets.shots_hit) / fired * 100.0)
+	var accuracy := 0 if fired == 0 else clampi(roundi(float(game.bullets.shots_hit) / fired * 100.0), 0, 100)
 	# 有危险等级或契约时写出原分和倍率
 	var score_txt := str(game.score)
 	if game.score_mult > 1.0:
