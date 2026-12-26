@@ -956,11 +956,15 @@ func _flow_shop_test(g: Variant) -> void:
 			break
 	_check(wire_cell >= 0 and g.try_place_wire(wire_cell) and g.wires.has(wire_cell) and g.coins == wire_coins_before - GameData.WIRE_COST, "铁丝网铺设成功并扣钱")
 	var drops_before: int = g.airdrops_claimed
+	var perks_before: Array[String] = g.perks.duplicate()
+	var max_hp_before: float = g.player.max_hp
 	g.events._spawn_signal_drop()
 	_check(g.events.signal_drop != null, "限时战术空投信号圈生成成功")
 	g.events._claim_signal_drop(g.events.signal_drop)
 	g.events.signal_drop = null
 	_check(g.airdrops_claimed == drops_before + 1, "抢下战术空投正常计数并发放补给")
+	g.perks = perks_before
+	g.player.max_hp = max_hp_before
 	# 阶段 C 回归校验：职业/高级改装挑战解锁机制与 20 项轻挑战
 	_check(GameData.ACHIEVEMENT_ORDER.size() == 20, "轻挑战与成就总数扩展至 20 项")
 	_check(Save.is_hero_unlocked("captain", true) and Save.is_hero_unlocked("engineer", true), "默认职业（特警队长/战地工程师）开局可用")
