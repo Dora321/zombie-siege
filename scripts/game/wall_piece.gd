@@ -79,11 +79,12 @@ func take_damage(amount: float, _attacker: Variant = null) -> void:
 func repair(amount: float) -> void:
 	if amount <= 0.0:
 		return
-	hp = minf(hp + amount, max_hp)
-	if not alive and hp > 0.0:
+	if not alive:
+		if not map.set_structure(cell, self, _cell_flags()):
+			return
 		alive = true
 		visible = true
-		map.set_structure(cell, self, _cell_flags())
+	hp = minf(hp + amount, max_hp)
 	_update_sprite()
 
 

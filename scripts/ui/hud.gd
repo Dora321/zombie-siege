@@ -14,6 +14,10 @@ const ACHIEVEMENT_TOAST_DURATION := 3.4
 const THROWABLE_RADII := {"frag": 44.0, "sticky": 38.0, "flash": 84.0, "decoy": 72.0}
 
 var game: Node
+var tips_seen := {}
+var _tip := ""
+var _tip_t := 0.0
+var _last_ding := -10.0
 var _title := ""
 var _sub := ""
 var _announce_t := 0.0
@@ -121,6 +125,50 @@ func _input(event: InputEvent) -> void:
 	get_viewport().set_input_as_handled()
 
 
+func tip_once(id: String, text: String) -> void:
+	if tips_seen.has(id):
+		return
+	tips_seen[id] = true
+	_tip = text
+	_tip_t = 4.5
+
+
+func armor_ding() -> void:
+	if tips_seen.has("armor"):
+		return
+	var now: float = game.time_alive
+	var repeated := now - _last_ding <= 2.0
+	_last_ding = now
+	if not repeated:
+		return
+	var p: Variant = game.player
+	for id: String in ["shotgun", "sniper", "grenade", "boomerang", "arc"]:
+		if not p.carries(id) or id == p.weapon_id:
+			continue
+		var ammo: Dictionary = p.weapon_state[id]
+		if int(ammo["mag"]) <= 0 and int(ammo["reserve"]) == 0:
+			continue
+		var key := "" if Mobile.is_touch() else "按 %d " % (GameData.WEAPON_ORDER.find(id) + 1)
+		tip_once("armor", "厚甲减伤，%s切换%s" % [key, p.weapon_name(id)])
+		return
+	tip_once("armor", "厚甲减伤，试试手雷或粘弹")
+
+
+func _tip_visible() -> bool:
+	return _tip_t > 0.0 and game.state == game.State.COMBAT and not game._victory_locked
+
+
+func _draw_tip() -> void:
+	var alpha := clampf(_tip_t / 0.6, 0.0, 1.0)
+	var center := _safe_rect.get_center().x
+	var y := _safe_rect.position.y + (32.0 if game.boss_list.is_empty() else 53.0)
+	var width := Art.font.get_string_size(_tip, HORIZONTAL_ALIGNMENT_LEFT, -1, 12).x + 16.0
+	var rect := Rect2(roundf(center - width * 0.5), y, width, 16)
+	draw_rect(rect, Color(0.06, 0.09, 0.12, 0.9 * alpha))
+	draw_rect(Rect2(rect.position, Vector2(2, 16)), Color(0.39, 0.83, 0.92, alpha))
+	Art.draw_text(self, _tip, Vector2(center, y + 1), 12, Color(0.85, 0.96, 1.0, alpha), 1)
+
+
 func announce(title: String, sub: String, duration: float) -> void:
 	_title = title
 	_sub = sub
@@ -155,6 +203,7 @@ func screen_flash(strength: float, color: Color) -> void:
 
 
 func _process(dt: float) -> void:
+	_tip_t = maxf(0.0, _tip_t - dt)
 	_announce_t -= dt
 	_hurt = maxf(_hurt - dt, 0.0)
 	_alert_t = maxf(_alert_t - dt, 0.0)
@@ -187,6 +236,8 @@ func _draw() -> void:
 	_touch = Mobile.is_touch()
 	var in_shop: bool = game.state == game.State.SHOP
 	var toast_offset := 0.0 if _achievement_toasts.is_empty() else 34.0
+	if _tip_visible():
+		toast_offset += 18.0
 	_draw_vignette()
 	if game.overdrive_active() and game.player_can_act():
 		_draw_overdrive_glow()
@@ -203,6 +254,8 @@ func _draw() -> void:
 		_draw_base_pointer()
 		_draw_crate_pointers()
 		_draw_event_chips()
+		if _tip_visible():
+			_draw_tip()
 	if _flash_a > 0.0:
 		draw_rect(Rect2(Vector2.ZERO, _view_size), Color(_flash_color.r, _flash_color.g, _flash_color.b, minf(_flash_a, 0.9)))
 	if _announce_t > 0.0 and not get_tree().paused:
@@ -210,10 +263,10 @@ func _draw() -> void:
 	if not get_tree().paused and not in_shop:
 		_draw_event_warns(toast_offset)
 	if _alert_t > 0.0 and int(_alert_t * 5.0) % 2 == 0 and not in_shop:
-		var alert_y := 44.0 if game.boss_list.is_empty() else 51.0
-		if toast_offset > 0.0:
-			alert_y = 78.0
-		Art.draw_text(self, "基地遭到攻击！", Vector2(_view_size.x * 0.5, _safe_rect.position.y + alert_y), 12, Color("#ff7050"), 1)
+		var alert_pos := Vector2(_view_size.x * 0.5, _safe_rect.position.y + 51.0)
+		if _tip_visible() or not _achievement_toasts.is_empty():
+			alert_pos = _safe_rect.position + Vector2(62, 88)
+		Art.draw_text(self, "基地遭到攻击！", alert_pos, 12, Color("#ff7050"), 1)
 	if game.state == game.State.PLACING:
 		_draw_placement()
 	elif game.player_can_act() and not get_tree().paused and not throwable_aiming:
@@ -578,6 +631,8 @@ func _draw_achievement_toast() -> void:
 	var alpha := minf(slide, clampf(left / 0.32, 0.0, 1.0))
 	var center_x := _safe_rect.get_center().x
 	var y := roundf(_safe_rect.position.y + lerpf(36.0, 48.0, slide))
+	if _tip_visible():
+		y = _safe_rect.position.y + (50.0 if game.boss_list.is_empty() else 71.0)
 	var rect := Rect2(roundf(center_x - 105.0), y, 210.0, 28.0)
 	var accent := Color(toast["color"], alpha)
 	_toast_layer.draw_rect(Rect2(rect.position + Vector2(2, 2), rect.size), Color(0, 0, 0, 0.45 * alpha))

@@ -211,7 +211,7 @@ func _fire(dir: Vector2) -> void:
 			Sfx.play("cryo", -8.0)
 		"mortar":
 			_cooldown = 1.65 * pow(0.9, lvl - 1) * rate
-			game.ordnance.lob("grenade", muzzle, _target.position, 0.0, 34.0 + 4.0 * (lvl - 1))
+			game.ordnance.lob("grenade", muzzle, _target.position, 0.0, 34.0 + 4.0 * (lvl - 1), false)
 			var impact := MortarImpact.new()
 			impact.game = game
 			impact.shell = game.ordnance.lobs.back()
@@ -220,7 +220,7 @@ func _fire(dir: Vector2) -> void:
 			Sfx.play("launcher", -6.0)
 		"tesla":
 			_cooldown = 0.78 * pow(0.88, lvl - 1) * rate
-			game.ordnance.arc(muzzle, dir, _range(), 14.0 * (1.0 + 0.32 * (lvl - 1)), 2 + lvl, 60.0, 10.0, false)
+			game.ordnance.arc(muzzle, dir, _range(), 14.0 * (1.0 + 0.32 * (lvl - 1)), 2 + lvl, 60.0, 10.0, false, false)
 			Sfx.play("arc", -7.0)
 		_:
 			_cooldown = 0.32 * pow(0.88, lvl - 1) * rate

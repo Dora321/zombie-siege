@@ -7,6 +7,13 @@ const PREVIEW_KINDS := 5
 ## 顺序决定数字键：第 N 把对应按键 N。
 const WEAPON_ORDER: Array[String] = ["pistol", "shotgun", "smg", "sniper", "flamer", "grenade", "arc", "cryo", "boomerang"]
 const MAX_WEAPON_LEVEL := 5
+## 覆甲只按来源减伤。其余重武器、进化蓝焰和爆炸均为全额。
+const ARMOR_MULT := {
+	"smg": 0.20, "pistol": 0.45, "bullet": 0.20, "ice": 0.20,
+	"arc": 0.70, "tick": 0.20, "burn": 0.20,
+}
+const REGEN_BREAK_TIME := 3.5
+const REGEN_PHASE_LIMIT := 0.45
 ## 随身枪袋：开局 4 格（手枪、霰弹、冲锋占 3 格），商店扩容一次到 5 格。
 const BASE_WEAPON_SLOTS := 4
 const MAX_WEAPON_SLOTS := 5
@@ -130,7 +137,7 @@ const EVOLUTIONS := {
 	},
 	"blue_furnace": {
 		"base": "flamer", "name": "蓝焰熔炉", "counter": "覆甲巨像、坦克、再生坟主",
-		"desc": "高温蓝焰无视低伤减甲，射程更远且留长火", "need": {"item": "inf_ammo", "consume": 0, "used": true},
+		"desc": "高温蓝焰无视覆甲，射程更远且留长火", "need": {"item": "inf_ammo", "consume": 0, "used": true},
 	},
 }
 ## 冰封雷：每只身上同时只挂一颗，FUSE 秒后在它身上炸开，半径内全体上冰，伤害是这发冰弹的倍数。
@@ -326,7 +333,7 @@ const ZOMBIES := {
 		"name": "覆甲巨像", "hp": 1100.0, "speed": 18.0, "damage": 32.0, "attack_cd": 1.5,
 		"coins": 180, "score": 900, "hit_r": 16.0, "center": 16.0, "knock_res": 0.97, "aggro": 140.0,
 		"weak": "霰弹/狙击/榴弹/回旋镖/粘弹", "blood": "#5a4a3a", "is_boss": true,
-		"desc": "一身厚甲，小口径子弹几乎打不动", "tip": "小伤害无效，换霰弹、狙击、榴弹、回旋镖或粘弹",
+		"desc": "一身厚甲，小口径子弹几乎打不动", "tip": "手枪和冲锋枪伤害低，换霰弹、狙击、榴弹或回旋镖",
 	},
 	"plague": {
 		"name": "瘟疫母体", "hp": 1350.0, "speed": 20.0, "damage": 28.0, "attack_cd": 1.5,
@@ -337,7 +344,7 @@ const ZOMBIES := {
 		"name": "再生坟主", "hp": 1500.0, "speed": 19.0, "damage": 30.0, "attack_cd": 1.4,
 		"coins": 280, "score": 1400, "hit_r": 15.0, "center": 15.0, "knock_res": 0.97, "aggro": 150.0,
 		"weak": "冰冻/火焰", "blood": "#4a5a32", "is_boss": true,
-		"desc": "不挂冰也不着火时，每秒都在回血", "tip": "先用冰或火压住再生，再集火",
+		"desc": "持续回血，每阶段最多回复总生命的 45%", "tip": "先用冰或火压住再生，再集火",
 	},
 	"burrowlord": {
 		"name": "掘地领主", "hp": 1600.0, "speed": 24.0, "damage": 32.0, "attack_cd": 1.3,
@@ -386,7 +393,7 @@ const ZOMBIES := {
 ## 招式实现见 boss_brain.gd。trophy 可以没有（小 Boss 只掉道具）。
 ## break 是连冲 charge2 蓄力时能吃的霰弹击退总量（不打 knock_res 的折扣），攒够就被打断并硬直。
 ## once 里的招式每个阶段只放一次。下面几项是各 Boss 的专属机制，见 boss_brain.gd：
-## hit_floor 覆甲阈值（单次伤害低于它只结算 floor_mult，阶段 bare 取消）；
+## armored 覆甲按 ARMOR_MULT 减伤，阶段 bare 取消；
 ## regen 每秒回复的最大生命比例（挂冰或着火时停）；burrow 钻地秒数范围；reflect 正面反弹子弹。
 const BOSSES := {
 	"vanguard": {
@@ -406,8 +413,8 @@ const BOSSES := {
 		],
 	},
 	"colossus": {
-		"title": "覆甲巨像", "warn": "小伤害打在甲上只剩一成，换霰弹、狙击、榴弹或回旋镖", "trophy": "plating",
-		"drops": ["sticky", "ammo_crate", "armor"], "shield": 0.16, "slam_scale": 1.2, "hit_floor": 16.0, "floor_mult": 0.1,
+		"title": "覆甲巨像", "warn": "手枪和冲锋枪打甲伤害低，换霰弹、狙击或榴弹", "trophy": "plating",
+		"drops": ["sticky", "ammo_crate", "armor"], "shield": 0.16, "slam_scale": 1.2, "armored": true,
 		"phases": [
 			{"at": 1.0, "name": "外壳", "sub": "", "speed": 1.0, "gap": [2.0, 2.8], "rocks": 3, "moves": ["rocks", "slam", "charge"]},
 			{"at": 0.6, "name": "裂甲", "sub": "甲裂开了，先用榴弹、火或电打破护盾", "speed": 1.0, "gap": [1.6, 2.4], "rocks": 3, "tint": "#e0d0c0",
@@ -426,14 +433,14 @@ const BOSSES := {
 		],
 	},
 	"graveborn": {
-		"title": "再生坟主", "warn": "不挂冰也不着火时它一直回血，先用冰或火压住", "trophy": "ash",
+		"title": "再生坟主", "warn": "冰火压制回血，破盾后暂停再生 3.5 秒", "trophy": "ash",
 		"drops": ["ammo_crate", "medkit"], "shield": 0.1, "regen": 0.025,
 		"phases": [
 			{"at": 1.0, "name": "腐土", "sub": "", "speed": 1.0, "gap": [2.0, 2.8], "rocks": 3, "call": ["walker", "walker", "walker"],
 				"moves": ["call", "rocks", "slam"]},
 			{"at": 0.55, "name": "冻土·焦土", "sub": "维持冰或火，别让它回血", "speed": 1.0, "gap": [1.5, 2.2], "tint": "#c8e0b0",
 				"enter": "shield", "moves": ["fogring", "fan", "shield"]},
-			{"at": 0.25, "name": "崩坟", "sub": "再生更快了，冰火别断，一口气打完", "speed": 1.15, "gap": [1.2, 1.8], "tint": "#b0d890", "regen": 0.04,
+			{"at": 0.25, "name": "崩坟", "sub": "再生更快了，冰火别断，一口气打完", "speed": 1.15, "gap": [1.2, 1.8], "tint": "#b0d890", "regen": 0.03,
 				"call": ["walker", "walker", "runner"], "moves": ["wave", "storm", "call"]},
 		],
 	},
@@ -610,7 +617,7 @@ const EVENTS := {
 		"sub": "有一小撮僵尸提前摸过来了，从%s来，本波总数不变", "chip": "",
 	},
 	"emp": {
-		"name": "电磁干扰", "slot": "incident", "color": "#70e8ff", "min_wave": 4, "warn_t": 3.0,
+		"name": "电磁干扰", "slot": "incident", "skip": [13], "color": "#70e8ff", "min_wave": 4, "warn_t": 3.0,
 		"sub": "炮塔和雷达快要失灵了，靠你顶一会儿，恢复后炮塔过载", "chip": "炮塔停火 雷达失灵",
 	},
 }
@@ -640,7 +647,7 @@ const WAVES := [
 	{"name": "毒液来袭", "walker": 12, "runner": 4, "spitter": 3},
 	{"name": "屠夫现身", "walker": 6, "runner": 4, "exploder": 1, "boss": 1},
 	{"name": "会爆炸的家伙", "walker": 13, "runner": 5, "spitter": 2, "exploder": 4, "splitter": 2},
-	{"name": "覆甲巨像", "walker": 8, "runner": 4, "tank": 1, "colossus": 1, "hint": "小伤害几乎打不动它，换成霰弹、狙击、榴弹或回旋镖"},
+	{"name": "覆甲巨像", "walker": 8, "runner": 4, "tank": 1, "colossus": 1, "hint": "先燃后冻可淬火破甲，短时间内所有武器都能打出全伤害"},
 	{"name": "铁壁", "walker": 14, "runner": 7, "spitter": 3, "tank": 2, "shielder": 3},
 	{"name": "瘟疫酸雨", "walker": 12, "runner": 6, "spitter": 4, "exploder": 2, "splitter": 3, "plague": 1, "special": "acid_rain", "hint": "酸雨里瘟疫母体来了：红圈落酸液，绿圈是毒雾"},
 	{"name": "火药桶", "walker": 14, "runner": 10, "exploder": 10, "tank": 2, "summoner": 2},
@@ -648,7 +655,7 @@ const WAVES := [
 	{"name": "黑夜降临", "walker": 28, "runner": 16, "spitter": 5, "exploder": 6, "tank": 3, "screamer": 3, "balloon": 2},
 	{"name": "断电之夜", "walker": 18, "runner": 12, "spitter": 5, "exploder": 5, "tank": 4, "shielder": 4, "stalker": 6, "burrowlord": 1, "special": "blackout",
 		"hint": "土堆和黄圈是掘地领主，断电时更难发现——用榴弹、火或闪光逼它出土"},
-	{"name": "尸潮", "walker": 38, "runner": 23, "spitter": 6, "exploder": 7, "tank": 4, "splitter": 4, "balloon": 4, "screamer": 2},
+	{"name": "尸潮", "hint": "两波尸潮，中间抓紧换弹", "walker": 34, "runner": 21, "spitter": 5, "exploder": 6, "tank": 4, "splitter": 4, "balloon": 4, "screamer": 2},
 	{"name": "镜面女皇", "walker": 14, "runner": 10, "spitter": 4, "exploder": 4, "mirror": 1, "hint": "别正面点射，绕后或用榴弹、电弧、火焰"},
 	{"name": "最终围城", "walker": 22, "runner": 16, "spitter": 5, "exploder": 6, "tank": 3, "shielder": 3, "stalker": 3, "overlord": 1},
 ]
@@ -867,7 +874,7 @@ func boss_resist(kind: String) -> String:
 	if ZOMBIES.has(kind) and String(ZOMBIES[kind].get("resist", "")) != "":
 		return String(ZOMBIES[kind]["resist"])
 	if kind == "colossus":
-		return "低伤高频(<16)"
+		return "手枪/冲锋枪"
 	if kind == "mirror":
 		return "正面直射"
 	if kind == "burrowlord":

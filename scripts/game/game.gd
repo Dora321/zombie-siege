@@ -50,6 +50,7 @@ var score := 0
 var coins := 130
 var kills := 0
 var coins_earned := 0
+var _coin_frac := 0.0
 var combo := 0
 var combo_t := 0.0
 var best_combo := 0
@@ -64,6 +65,7 @@ var purchases := {}
 var nuke_wave := 0
 var god_mode := false
 var victory := false
+var _victory_locked := false
 var endless := false
 var boss_rush := false
 var daily_run := false
@@ -95,6 +97,7 @@ var boss_list: Array = []
 var _rng := RandomNumberGenerator.new()
 var _queue: Array[String] = []
 var _spawn_t := 0.0
+var _horde_break_at := -1
 var _state_t := 0.0
 var _spawn_side := "top"
 var _group_left := 0
@@ -252,7 +255,8 @@ func _save_resume_state() -> void:
 		"overdrive_charge": overdrive_charge, "overdrive_t": overdrive_t,
 		"hero_id": hero_id, "perks": perks, "perk_choices": _perk_choices,
 		"auto_repair_t": _auto_repair_t, "vamp_kills": _vamp_kills,
-		"coins": coins, "kills": kills, "coins_earned": coins_earned,
+		"coins": coins, "kills": kills, "coins_earned": coins_earned, "coin_frac": _coin_frac,
+		"tips_seen": hud.tips_seen,
 		"best_combo": best_combo, "time_alive": time_alive,
 		"shots_fired": bullets.shots_fired, "shots_hit": bullets.shots_hit,
 		"map_id": map.map_id, "danger": danger, "contracts": contracts,
@@ -280,12 +284,14 @@ func _restore_resume_state(data: Dictionary) -> void:
 	coins = int(data.get("coins", coins))
 	kills = int(data.get("kills", 0))
 	coins_earned = int(data.get("coins_earned", 0))
+	_coin_frac = float(data.get("coin_frac", 0.0))
+	hud.tips_seen = data.get("tips_seen", {})
 	best_combo = int(data.get("best_combo", 0))
 	overdrive_charge = clampf(float(data.get("overdrive_charge", 0.0)), 0.0, GameData.OVERDRIVE_MAX)
 	overdrive_t = clampf(float(data.get("overdrive_t", 0.0)), 0.0, GameData.OVERDRIVE_DURATION)
 	time_alive = float(data.get("time_alive", 0.0))
 	bullets.shots_fired = int(data.get("shots_fired", 0))
-	bullets.shots_hit = int(data.get("shots_hit", 0))
+	bullets.shots_hit = clampi(int(data.get("shots_hit", 0)), 0, bullets.shots_fired)
 	turret_level = int(data.get("turret_level", 1))
 	purchases = data.get("purchases", {})
 	kind_kills = data.get("kind_kills", {})
@@ -454,7 +460,7 @@ func _notification(what: int) -> void:
 
 
 func player_can_act() -> bool:
-	return state == State.COUNTDOWN or state == State.COMBAT or state == State.CLEARED
+	return not _victory_locked and state in [State.COUNTDOWN, State.COMBAT, State.CLEARED]
 
 
 func player_can_walk() -> bool:
@@ -547,9 +553,12 @@ func _begin_combat() -> void:
 	_spawn_t = 0.0
 	Sfx.play("siren", -4.0, 0.0)
 	events.on_combat()
+	_horde_break_at = _queue.size() / 2 if wave == 13 and not boss_rush else -1
 	if boss_rush:
 		_play_boss_music()
 		return
+	if wave == 1:
+		hud.tip_once("start", "左手移动，右手射击，守住基地" if Mobile.is_touch() else "WASD 移动 · 左键射击 · 守住基地")
 	Sfx.play_music("combat")
 	for kind: String in GameData.BOSSES.keys():
 		if _queue.has(kind):
@@ -582,6 +591,10 @@ func _tick_spawner(dt: float) -> void:
 		var kind: String = _queue.pop_front() if boss_rush else _queue.pop_back()
 		_spawn_zombie(kind)
 		_group_left -= 1
+		if _queue.size() == _horde_break_at:
+			_spawn_t = 3.5
+			_horde_break_at = -1
+			break
 
 
 func _spawn_zombie(kind: String) -> void:
@@ -715,6 +728,12 @@ func on_boss_down(z: Variant) -> void:
 	if not boss_rush and boss_list.is_empty():
 		Sfx.play_music("combat")
 	if not endless and bool(spec.get("final", false)):
+		var final_wave := GameData.boss_rush_wave_count() if boss_rush else GameData.MAX_WAVE
+		if wave == final_wave and state == State.COMBAT:
+			# 先锁定胜局，仍由正常清波流程收取掉落、计分并进入结算。
+			_victory_locked = true
+			bullets.clear_hazards()
+			ordnance.clear_field()
 		# 尸王一倒，整座城的尸群跟着散，掉落全部飞向玩家
 		_queue.clear()
 		pickups.magnet_all = true
@@ -878,6 +897,7 @@ func continue_endless() -> void:
 	if boss_rush or not _endless_recorded_victory or not victory or endless or state != State.OVER:
 		return
 	endless = true
+	_victory_locked = false
 	victory = false
 	# 胜利结算已经乘过倍率，继续时回到原分，避免无尽结算时乘两次。
 	score = raw_score
@@ -1035,14 +1055,17 @@ func credit_kill(z: Variant, drops: bool) -> void:
 		if has_perk("dash_reset"):
 			player.dash_cd = maxf(player.dash_cd - 0.28, 0.0)
 	var perk_coin_mult := 1.3 if combo >= 10 and has_perk("gold_magnet") else 1.0
-	if not drops:
-		pickups.drop(z.position, "coin", roundi(int(stat["coins"]) * perk_coin_mult))
-		return
-	var total: int = ceili(float(stat["coins"]) * events.coin_mult * GameData.danger_coin_mult(danger))
-	# Boss 叫来的精英只给一半钱，否则站着刷怪比打 Boss 还赚
+	var reward: float = float(stat["coins"]) * events.coin_mult * GameData.danger_coin_mult(danger) * perk_coin_mult
 	if z.master != null:
-		total = (total + 1) / 2
-	total = roundi(total * perk_coin_mult)
+		reward *= 0.5
+	_coin_frac += reward
+	# 吸收浮点舍入误差，避免整数边界少发一枚。
+	var total := floori(_coin_frac + 0.0000001)
+	_coin_frac = maxf(0.0, _coin_frac - total)
+	if not drops:
+		if total > 0:
+			pickups.drop(z.position, "coin", total)
+		return
 	while total > 0:
 		var v := mini(total, 10 if total >= 10 else 3)
 		pickups.drop(z.position + Vector2(0, -4), "coin", v)
@@ -1110,6 +1133,13 @@ func grant_ammo_box() -> void:
 
 func count_cue(text: String) -> void:
 	cue_stats[text] = int(cue_stats.get(text, 0)) + 1
+	match text:
+		"淬火":
+			hud.tip_once("element", "先燃后冻，淬火破甲")
+		"碎冰":
+			hud.tip_once("element", "霰弹或狙击碎冰，伤害提升")
+		"导电":
+			hud.tip_once("element", "湿身导电，电弧伤害翻倍")
 	if not Harness.automated():
 		if text == "淬火":
 			Save.unlock_achievement("quench_hit")
@@ -1213,7 +1243,11 @@ func _tick_game_over() -> void:
 
 ## spare_base：玩家自己的榴弹和手雷不伤基地。
 ## heavy 是对坦克和覆甲 Boss 的额外倍率（铝热榴弹）。
-func explode(pos: Vector2, damage: float, explode_radius: float, friendly: bool, spare_base := false, heavy := 1.0) -> void:
+func explode(pos: Vector2, damage: float, explode_radius: float, friendly: bool, spare_base := false, heavy := 1.0) -> bool:
+	var hit := false
+	# 包括本帧早些时候排队的自爆。零伤害的击破演出仍照常播放。
+	if _victory_locked and damage > 0.0:
+		return hit
 	var radius: float = explode_radius * events.splash_mult
 	var self_damage_mult := 0.6 if friendly else 1.0
 	# 目前只有玩家的手雷和榴弹同时标记为友方且保护基地。
@@ -1234,7 +1268,7 @@ func explode(pos: Vector2, damage: float, explode_radius: float, friendly: bool,
 	add_shake(0.75)
 	hitstop(0.07)
 	if damage <= 0.0:
-		return
+		return hit
 	for z: Variant in zombies_near(pos, radius + 12.0):
 		if z.dead:
 			continue
@@ -1249,7 +1283,10 @@ func explode(pos: Vector2, damage: float, explode_radius: float, friendly: bool,
 				mult *= heavy
 			# 爆炸不看朝向，还会狠狠削一下盾
 			z.shield_hit(damage * falloff * mult)
-			z.take_damage(damage * falloff * mult, pos.direction_to(z.center()), 160.0, true, "blast")
+			if z.take_damage(damage * falloff * mult, pos.direction_to(z.center()), 160.0, true, "blast"):
+				hit = true
+	if _victory_locked:
+		return hit
 	if player != null and player.alive and self_damage_mult > 0.0:
 		var pd: float = pos.distance_to(player.position + Vector2(0, -6))
 		if pd < radius:
@@ -1263,6 +1300,7 @@ func explode(pos: Vector2, damage: float, explode_radius: float, friendly: bool,
 				s.take_damage(damage * 0.6)
 		elif not friendly:
 			s.take_damage(damage * 1.5)
+	return hit
 
 
 ## 酸雨溅到的僵尸湿身。

@@ -30,7 +30,7 @@ func setup(g: Node, map: Node2D) -> void:
 
 
 func take_damage(amount: float, _attacker: Variant = null) -> void:
-	if not alive:
+	if not alive or game._victory_locked:
 		return
 	hp -= amount * game.base_damage_scale
 	_flash_t = 0.08

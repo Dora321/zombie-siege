@@ -22,9 +22,11 @@ const STUN_TANK := 0.6
 const STUN_BOSS := 0.3
 const RANG_LIFE := 6.0
 const SHIELD_PIERCE := 0.5
+const Bullets := preload("res://scripts/game/bullet_system.gd")
 const Hazards := preload("res://scripts/game/hazards.gd")
 
 class Lob:
+	var shot: Bullets.Shot
 	var from: Vector2
 	var to: Vector2
 	var t: float
@@ -51,6 +53,7 @@ class Fire:
 
 
 class Rang:
+	var shot: Bullets.Shot
 	var pos: Vector2
 	var dir: Vector2
 	var speed: float
@@ -103,6 +106,8 @@ func setup(g: Node, m: Node2D) -> void:
 
 ## 波次结束时打扫战场；回旋镖留着，让它飞回来。
 func clear_field() -> void:
+	nuke_r = -1.0
+	_nuke_hit.clear()
 	lobs.clear()
 	bombs.clear()
 	fires.clear()
@@ -121,7 +126,7 @@ func nuke_active() -> bool:
 
 ## punch 是穿甲狙击：穿盾不减半，打坦克、举盾的护盾兵和覆甲 Boss 再加成。
 func beam(from: Vector2, dir: Vector2, length: float, damage: float, knock: float, pierce: int, punch := false) -> void:
-	game.bullets.shots_fired += 1
+	var shot: Bullets.Shot = game.bullets.begin_shot()
 	var to := from + dir * length
 	var hit_list: Array = []
 	for z: Variant in game.zombies_near(from.lerp(to, 0.5), length * 0.5 + 24.0):
@@ -145,8 +150,7 @@ func beam(from: Vector2, dir: Vector2, length: float, damage: float, knock: floa
 	for i in mini(hit_list.size(), pierce + 1):
 		if hit_list[i].has("orb"):
 			if game.hazards.damage_orb(hit_list[i]["orb"], damage, "normal"):
-				game.bullets.shots_hit += 1
-				game.on_bullet_hit()
+				game.bullets.record_hit(shot)
 			continue
 		var z: Variant = hit_list[i]["z"]
 		if z.dead:
@@ -162,14 +166,13 @@ func beam(from: Vector2, dir: Vector2, length: float, damage: float, knock: floa
 		# 狙击枪能打穿护盾，但伤害减半；穿甲狙击不减
 		if z.blocks_shot(dir):
 			z.shield_hit(damage)
-			z.take_damage(hit if punch else damage * SHIELD_PIERCE, dir, knock, true, "beam")
 			if punch:
 				z.cue("穿甲", z.CUE_WEAK)
-		else:
-			z.take_damage(hit, dir, knock, true, "beam")
+			else:
+				hit = damage * SHIELD_PIERCE
+		if z.take_damage(hit, dir, knock, true, "beam"):
+			game.bullets.record_hit(shot)
 		game.fx.spark(at)
-		game.bullets.shots_hit += 1
-		game.on_bullet_hit()
 	_detonate_barrels(from, to)
 	_add_trace([from, to], 0.14, Color("#fff4e8"), Color("#ff5040"), 2.0)
 
@@ -201,7 +204,7 @@ func flame_blue(origin: Vector2, dir: Vector2, max_range: float, cone_deg: float
 
 
 func _flame(from: Vector2, dir: Vector2, length: float, cone_deg: float, damage: float, blue: bool) -> void:
-	game.bullets.shots_fired += 1
+	var shot: Bullets.Shot = game.bullets.begin_shot()
 	var cone := deg_to_rad(cone_deg)
 	if blue:
 		_blue_flame_fx(from, dir, length, cone)
@@ -224,13 +227,11 @@ func _flame(from: Vector2, dir: Vector2, length: float, cone_deg: float, damage:
 			continue
 		if not map.line_clear(ground, z.position, map.BLOCK_BULLET):
 			continue
-		z.counter_boss_cast("fire")
-		z.take_tick(damage, src)
+		hit_any = z.counter_boss_cast("fire") or hit_any
+		hit_any = z.take_tick(damage, src) or hit_any
 		z.ignite(1.6, blue)
-		hit_any = true
 	if hit_any:
-		game.bullets.shots_hit += 1
-		game.on_bullet_hit()
+		game.bullets.record_hit(shot)
 	_detonate_barrels(from, from + dir * length)
 	_flame_count += 1
 	if _flame_count % 3 == 0:
@@ -278,8 +279,10 @@ func add_fire(pos: Vector2, seconds := FIRE_TIME, blue := false) -> void:
 # 榴弹和投掷物：同一条抛物线，落地后的表现看 kind
 # ---------------------------------------------------------------------------
 
-func lob(kind: String, from: Vector2, to: Vector2, damage: float, radius: float) -> void:
+func lob(kind: String, from: Vector2, to: Vector2, damage: float, radius: float, from_player := true) -> void:
 	var l := Lob.new()
+	if from_player and kind in ["grenade", "thermite"]:
+		l.shot = game.bullets.begin_shot()
 	l.from = from
 	l.to = to
 	l.t = 0.0
@@ -294,10 +297,12 @@ func lob(kind: String, from: Vector2, to: Vector2, damage: float, radius: float)
 func _lob_land(l: Lob) -> void:
 	match l.kind:
 		"grenade":
-			_explode(l.to, l.damage, l.radius)
+			_explode(l.to, l.damage, l.radius, l.shot)
 		"thermite":
 			# 铝热榴弹：打重甲更疼，落点一圈火烧好几秒
-			_explode(l.to, l.damage, l.radius, "fire", GameData.THERMITE_HEAVY)
+			_explode(l.to, l.damage, l.radius, l.shot, "fire", GameData.THERMITE_HEAVY)
+			if game._victory_locked:
+				return
 			var ground := l.to + GROUND_OFFSET
 			add_fire(ground, GameData.THERMITE_FIRE_TIME)
 			for k in GameData.THERMITE_FIRES - 1:
@@ -376,11 +381,12 @@ func _bomb_go_off(b: Bomb) -> void:
 		_explode(b.pos, b.damage, b.radius)
 
 
-func _explode(pos: Vector2, damage: float, radius: float, element := "blast", heavy := 1.0) -> void:
+func _explode(pos: Vector2, damage: float, radius: float, shot: Bullets.Shot = null, element := "blast", heavy := 1.0) -> void:
 	var reach: float = radius * game.events.splash_mult * (1.2 if game.hero_id == "demo" else 1.0)
 	var power := damage * (1.15 if game.has_perk("blast_suit") else 1.0)
-	game.hazards.hit_orb(pos, reach, power, element)
-	game.explode(pos, damage, radius, true, true, heavy)
+	var hit_orb: bool = game.hazards.hit_orb(pos, reach, power, element)
+	if game.explode(pos, damage, radius, true, true, heavy) or hit_orb:
+		game.bullets.record_hit(shot)
 
 
 ## 闪光弹：范围内僵尸眩晕，坦克和 Boss 时间打折。b.damage 存的是眩晕秒数。
@@ -406,9 +412,9 @@ func _flash_burst(pos: Vector2, radius: float, seconds: float) -> void:
 # ---------------------------------------------------------------------------
 
 ## rod 是避雷针：首跳加成、湿身更痛；射程内前方有诱饵时先打到诱饵，再从诱饵多连几跳。
-func arc(from: Vector2, dir: Vector2, length: float, base_damage: float, chain: int, jump: float, knock: float, rod := false) -> void:
+func arc(from: Vector2, dir: Vector2, length: float, base_damage: float, chain: int, jump: float, knock: float, rod := false, from_player := true) -> void:
 	var damage: float = base_damage * game.events.arc_mult
-	game.bullets.shots_fired += 1
+	var shot: Bullets.Shot = game.bullets.begin_shot() if from_player else null
 	var points: Array[Vector2] = [from]
 	var done: Array = []
 	var first: Variant = null
@@ -433,7 +439,8 @@ func arc(from: Vector2, dir: Vector2, length: float, base_damage: float, chain: 
 		var c: Vector2 = cur.center()
 		points.append(c)
 		if cur is Hazards.Orb:
-			game.hazards.damage_orb(cur, dmg, "normal")
+			if game.hazards.damage_orb(cur, dmg, "normal"):
+				game.bullets.record_hit(shot)
 		else:
 			var hit := dmg
 			# 湿身导电，伤害翻倍（避雷针再乘一点）；只在第一跳飘字，免得一串闪电满屏是字
@@ -441,15 +448,14 @@ func arc(from: Vector2, dir: Vector2, length: float, base_damage: float, chain: 
 				hit *= GameData.WET_ARC * (GameData.ROD_WET if rod else 1.0)
 				if i == 0:
 					cur.cue("导电", cur.CUE_WET)
-			cur.take_damage(hit, points[points.size() - 2].direction_to(c), knock, true, "arc")
+			if cur.take_damage(hit, points[points.size() - 2].direction_to(c), knock, true, "arc"):
+				game.bullets.record_hit(shot)
 		done.append(cur)
 		game.fx.zap(c)
 		dmg *= 0.8
 		cur = _arc_next(c, jump, done)
 		if cur == null:
 			break
-	game.bullets.shots_hit += 1
-	game.on_bullet_hit()
 	_add_bolt(points, 0.13)
 
 
@@ -535,7 +541,7 @@ func boomerang(from: Vector2, dir: Vector2, speed: float, length: float, damage:
 	r.age = 0.0
 	r.returning = false
 	rangs.append(r)
-	game.bullets.shots_fired += 1
+	r.shot = game.bullets.begin_shot()
 
 
 ## 返回 true 表示这把回旋镖已回到手里。
@@ -578,8 +584,7 @@ func _step_rang(r: Rang, dt: float) -> bool:
 	var orb_hit: Dictionary = game.hazards.orb_on_segment(previous, r.pos, 5.0, r.hits)
 	if not orb_hit.is_empty() and game.hazards.damage_orb(orb_hit["orb"], r.damage, "normal"):
 		r.hits.append(orb_hit["orb"])
-		game.bullets.shots_hit += 1
-		game.on_bullet_hit()
+		game.bullets.record_hit(r.shot)
 	for z: Variant in game.zombies_near(r.pos, 24.0):
 		if z.dead or r.hits.has(z) or z.burrowed:
 			continue
@@ -595,9 +600,8 @@ func _step_rang(r: Rang, dt: float) -> bool:
 				if not r.saw:
 					z.cue("叮", z.CUE_DING)
 					continue
-			z.take_damage(r.damage, r.dir, r.knock, true, src)
-			game.bullets.shots_hit += 1
-			game.on_bullet_hit()
+			if z.take_damage(r.damage, r.dir, r.knock, true, src):
+				game.bullets.record_hit(r.shot)
 	return false
 
 
@@ -744,7 +748,7 @@ func _physics_process(dt: float) -> void:
 
 func _update_lobs(dt: float) -> void:
 	var i := lobs.size() - 1
-	while i >= 0:
+	while i >= 0 and i < lobs.size():
 		var l := lobs[i]
 		l.t += dt
 		if l.t >= l.dur:
@@ -755,7 +759,7 @@ func _update_lobs(dt: float) -> void:
 
 func _update_bombs(dt: float) -> void:
 	var i := bombs.size() - 1
-	while i >= 0:
+	while i >= 0 and i < bombs.size():
 		var b := bombs[i]
 		b.fuse -= dt
 		if b.target != null:
@@ -777,7 +781,7 @@ func _update_fires(dt: float) -> void:
 	if tick:
 		_fire_tick = FIRE_TICK
 	var i := fires.size() - 1
-	while i >= 0:
+	while i >= 0 and i < fires.size():
 		var f := fires[i]
 		f.t -= dt
 		if f.t <= 0.0:

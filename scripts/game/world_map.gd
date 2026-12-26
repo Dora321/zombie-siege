@@ -515,10 +515,13 @@ func _collect_spawns() -> void:
 # 建筑管理
 # ---------------------------------------------------------------------------
 
-func set_structure(i: int, node: Variant, cell_flags: int) -> void:
+func set_structure(i: int, node: Variant, cell_flags: int) -> bool:
+	if structures.has(i) and structures[i] != node:
+		return false
 	structures[i] = node
 	flags[i] = cell_flags
 	request_flow()
+	return true
 
 
 func clear_structure(i: int) -> void:
@@ -557,18 +560,22 @@ func refresh_wall_faces() -> void:
 		piece.set_front(not has_below)
 
 
+func _repairable_wall(piece: Node2D) -> bool:
+	return piece.kind in ["wall", "barricade"] and piece.hp < piece.max_hp and (
+		piece.alive or not structures.has(piece.cell))
+
+
 func missing_wall_hp() -> float:
 	var total := 0.0
 	for piece in pieces:
-		if piece.kind == "wall" or piece.kind == "barricade":
+		if _repairable_wall(piece):
 			total += piece.max_hp - piece.hp
 	return total
 
 
-## 用 ratio（0~1）比例修复所有围墙和路障，已摧毁的也能重建。
 func repair_walls(ratio: float) -> void:
 	for piece in pieces:
-		if piece.kind == "wall" or piece.kind == "barricade":
+		if _repairable_wall(piece):
 			piece.repair((piece.max_hp - piece.hp) * ratio)
 	refresh_wall_faces()
 
