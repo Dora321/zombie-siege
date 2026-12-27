@@ -226,6 +226,7 @@ func _fire(dir: Vector2) -> void:
 			_cooldown = 0.42 * pow(0.89, lvl - 1) * rate
 			var b: Variant = game.bullets.fire(muzzle, dir * 430.0, 6.5 * (1.0 + 0.28 * (lvl - 1)), 26.0, 0.42, 0, Color("#80f0ff"), false)
 			b.chill = 0.42 + 0.06 * (lvl - 1)
+			b.frost_turret = true
 			Sfx.play("cryo", -8.0)
 		"mortar":
 			_cooldown = 1.65 * pow(0.9, lvl - 1) * rate

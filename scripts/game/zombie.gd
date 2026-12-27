@@ -92,6 +92,9 @@ var _blue_burn_t := 0.0
 var _wet_t := 0.0
 var _shatter_t := -1.0
 var _quench_t := 0.0
+## 冰霜炮塔上次触发淬火后的冷却。冷却中炮塔仍能冰冻，但不能再次淬火。
+var _turret_quench_cd := 0.0
+const TURRET_QUENCH_GAP := 5.0
 # 不灭契约：没挨打的倒计时和攒着没飘的回血量
 var _calm_t := 0.0
 var _regen_shown := 0.0
@@ -582,7 +585,7 @@ func vulnerability() -> float:
 	return 1.0
 
 
-func apply_chill(amount: float) -> void:
+func apply_chill(amount: float, from_frost_turret := false) -> void:
 	if dead:
 		return
 	counter_boss_cast("ice")
@@ -607,7 +610,11 @@ func apply_chill(amount: float) -> void:
 		game.fx.frost(center())
 		Sfx.play("cryo", 0.0, 0.2)
 	if was_burning or kind == "magma":
+		if from_frost_turret and _turret_quench_cd > 0.0:
+			return
 		_quench()
+		if from_frost_turret:
+			_turret_quench_cd = TURRET_QUENCH_GAP
 
 
 ## 淬火：几秒内覆甲和盾失效。只有身上有甲或举着盾才飘字，免得普通僵尸身上冒出看不懂的字。
@@ -728,6 +735,7 @@ func _tick_status(dt: float) -> void:
 	_stun_t -= dt
 	_wet_t -= dt
 	_quench_t -= dt
+	_turret_quench_cd = maxf(_turret_quench_cd - dt, 0.0)
 	if game.events.weather == "storm":
 		_wet_t = maxf(_wet_t, GameData.WET_HOLD)
 	if _shatter_t >= 0.0:

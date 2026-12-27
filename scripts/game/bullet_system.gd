@@ -22,6 +22,8 @@ class Bullet:
 	var color: Color
 	var from_player: bool
 	var chill := 0.0
+	## 冰霜炮塔打出的冰弹。炮塔触发的淬火有间隔，玩家自己的冰系武器不受影响。
+	var frost_turret := false
 	## 龙息霰弹命中时点燃目标。
 	var burn := false
 	## 霰弹枪的弹丸，能打断 Boss 的连冲蓄力。
@@ -185,7 +187,7 @@ func _step_bullet(b: Bullet, dt: float) -> bool:
 		if best.blocks_shot(dir):
 			# 冰弹打在烧着的盾上：淬火，盾当场失效（这一发还是挡下了）
 			if b.chill > 0.0 and best.burning():
-				best.apply_chill(b.chill)
+				best.apply_chill(b.chill, b.frost_turret)
 			best.shield_hit(damage)
 			best.cue("叮", best.CUE_DING)
 			game.fx.spark(best.center() - dir * float(best.hit_r))
@@ -221,7 +223,7 @@ func _step_bullet(b: Bullet, dt: float) -> bool:
 		if b.buckshot:
 			best.buckshot_hit(b.knock)
 		if b.chill > 0.0:
-			best.apply_chill(b.chill)
+			best.apply_chill(b.chill, b.frost_turret)
 			game.fx.frost(best.center())
 		if b.burn:
 			best.ignite(3.5)

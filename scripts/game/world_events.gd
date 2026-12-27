@@ -588,9 +588,7 @@ func _claim_signal_drop(sd: SignalDrop) -> void:
 				p.weapon_state[wid]["reserve"] = int(p.weapon_state[wid]["reserve"]) + int(spec["ammo_pack"])
 	var extra_note := "金币+%d 弹药补满 护甲+15" % bonus_coins
 	if game.has_method("on_signal_airdrop_claimed"):
-		var perk_name: String = game.on_signal_airdrop_claimed()
-		if perk_name != "":
-			extra_note += " 免费改装:" + perk_name
+		game.on_signal_airdrop_claimed()
 	game.fx.ring(sd.pos, sd.radius + 10.0, 0.45, Color("#ffe060"))
 	game.fx.text(sd.pos + Vector2(0, -18), "空投到手！", Color("#ffe060"))
 	game.hud.announce("抢下战术空投！", extra_note, 2.2)

@@ -643,6 +643,10 @@ func _add_zombie(kind: String, pos: Vector2) -> Node2D:
 	var z: Node2D = ZombieScene.instantiate()
 	entities.add_child(z)
 	z.setup(self, map, kind, pos, wave)
+	if not boss_rush and wave >= 6:
+		var mid_mult := GameData.midlate_boss_hp_mult(wave) if z.is_boss else GameData.midlate_hp_mult(wave)
+		z.max_hp *= mid_mult
+		z.hp *= mid_mult
 	if wave > GameData.MAX_WAVE:
 		var extra := wave - GameData.MAX_WAVE
 		var hp_mult := 1.0 + 0.14 * extra
@@ -876,14 +880,25 @@ func _wave_cleared() -> void:
 	hud.announce("第 %d 波 肃清" % wave, "奖励金币 +%d" % bonus, CLEARED_TIME)
 
 
+## 三选一改装：第 1 波清场后给一次，之后只在偶数波清场后给（2、4、6…）。
+func perk_offer_after_wave(cleared_wave: int) -> bool:
+	return cleared_wave == 1 or cleared_wave % 2 == 0
+
+
 func _open_wave_reward() -> void:
-	# 每波清场都提供一次「三选一改装」（直到已解锁词条选完）
+	# 隔波提供一次「三选一改装」（直到已解锁词条选完）
 	var allowed_perks: Array[String] = Save.unlocked_perk_pool() if Save.has_method("unlocked_perk_pool") else GameData.PERK_ORDER
-	if not Harness.automated() and perks.size() < allowed_perks.size():
-		_perk_choices = GameData.roll_perks(perks, _rng, 3, allowed_perks)
-		if not _perk_choices.is_empty():
-			_open_perk_picker()
-			return
+	if perk_offer_after_wave(wave) and perks.size() < allowed_perks.size():
+		if not Harness.automated():
+			_perk_choices = GameData.roll_perks(perks, _rng, 3, allowed_perks)
+			if not _perk_choices.is_empty():
+				_open_perk_picker()
+				return
+		elif Harness.bot_picks_perks():
+			# 只用于测试：--botperks 让机器人按同样的时机从三选一里拿一个
+			var rolled := GameData.roll_perks(perks, _rng, 3, allowed_perks)
+			if not rolled.is_empty():
+				add_perk(rolled[0])
 	_open_shop()
 
 
@@ -1144,15 +1159,10 @@ func record_synergy(_kind := "") -> void:
 
 
 func on_signal_airdrop_claimed() -> String:
+	# 战术空投只给金币、弹药和生命/护甲回复，不再白送改装。
 	airdrops_claimed += 1
 	if not Harness.automated():
 		Save.record_airdrop_claim()
-	var allowed_perks: Array[String] = Save.unlocked_perk_pool() if Save.has_method("unlocked_perk_pool") else GameData.PERK_ORDER
-	var rolled := GameData.roll_perks(perks, _rng, 1, allowed_perks)
-	if not rolled.is_empty():
-		var pid := rolled[0]
-		add_perk(pid)
-		return String(GameData.PERKS[pid]["name"])
 	return ""
 
 

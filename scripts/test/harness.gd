@@ -87,6 +87,11 @@ func automated() -> bool:
 	return _mode != ""
 
 
+## 只在 --bot --botperks 时，机器人在原本会给三选一的时机自动拿一个改装。默认关闭。
+func bot_picks_perks() -> bool:
+	return _mode == "bot" and _args.has("botperks")
+
+
 ## 机器人模式下打印 Boss 战的关键事件，用来确认阶段和招式都真的走到了。
 func note(text: String) -> void:
 	if _mode == "bot":
@@ -204,6 +209,7 @@ func _shots_shop() -> void:
 
 func on_game_over(game: Node) -> void:
 	if _mode == "bot":
+		print("[bot] 改装 %d 空投 %d %s" % [game.perks.size(), game.airdrops_claimed, ",".join(game.perks)])
 		print("[bot] 结束 | 胜利=%s 波次=%d 分数=%d 击杀=%d 命中=%d/%d 时长=%ds 原因=%s" % [
 			game.victory, game.wave, game.score, game.kills, game.bullets.shots_hit, game.bullets.shots_fired,
 			int(game.time_alive), game.end_reason,
@@ -963,6 +969,16 @@ func _flow_shop_test(g: Variant) -> void:
 	g.events._claim_signal_drop(g.events.signal_drop)
 	g.events.signal_drop = null
 	_check(g.airdrops_claimed == drops_before + 1, "抢下战术空投正常计数并发放补给")
+	_check(g.perks == perks_before, "战术空投不再白送改装")
+	var offer_waves: Array[int] = []
+	for w in range(1, 16):
+		if g.perk_offer_after_wave(w):
+			offer_waves.append(w)
+	_check(offer_waves == [1, 2, 4, 6, 8, 10, 12, 14], "三选一改装在第 1、2、4、6…14 波清场后出现")
+	_check(is_equal_approx(GameData.midlate_count_mult(5), 1.0) and is_equal_approx(GameData.midlate_hp_mult(5), 1.0) and is_equal_approx(GameData.midlate_boss_hp_mult(5), 1.0), "第 1-5 波数量和血量倍率不变")
+	_check(GameData.midlate_count_mult(6) >= 1.15 and GameData.midlate_count_mult(15) <= 1.25, "第 6 波起普通怪数量约 +15% 到 +25%")
+	_check(GameData.midlate_hp_mult(6) >= 1.099 and GameData.midlate_hp_mult(15) <= 1.201, "第 6 波起普通怪血量约 +10% 到 +20%")
+	_check(is_equal_approx(GameData.midlate_boss_hp_mult(6), 1.15), "第 6 波起 Boss 血量 +15%")
 	g.perks = perks_before
 	g.player.max_hp = max_hp_before
 	# 阶段 C 回归校验：职业/高级改装挑战解锁机制与 20 项轻挑战

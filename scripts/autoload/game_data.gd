@@ -736,10 +736,11 @@ func roll_drop(zombie_kind: String) -> Dictionary:
 func build_spawn_queue(wave: int) -> Array[String]:
 	var cfg: Dictionary = WAVES[clampi(wave - 1, 0, WAVES.size() - 1)]
 	var queue: Array[String] = []
+	var counts: Dictionary = wave_spawn_counts(cfg, wave)
 	for kind: String in ZOMBIES.keys():
 		if is_boss(kind):
 			continue
-		for i in spawn_count(cfg, kind):
+		for i in int(counts.get(kind, 0)):
 			queue.append(kind)
 	queue.shuffle()
 	for kind: String in BOSSES.keys():
@@ -776,10 +777,11 @@ func build_endless_queue(wave: int, rng: RandomNumberGenerator) -> Array[String]
 	if wave <= MAX_WAVE:
 		return queue
 	var cfg := _endless_spawn_config(wave)
+	var counts: Dictionary = wave_spawn_counts(cfg, wave)
 	for kind: String in cfg.keys():
 		if is_boss(kind):
 			continue
-		for i in spawn_count(cfg, kind):
+		for i in int(counts.get(kind, 0)):
 			queue.append(kind)
 	for i in range(queue.size() - 1, 0, -1):
 		var j := rng.randi_range(0, i)
@@ -812,6 +814,65 @@ func _endless_spawn_config(wave: int) -> Dictionary:
 
 ## 一波里某种杂兵出几只。当前地图的 count_scale 和尸潮契约只缩放普通僵尸；
 ## 精英是逐波设计好的，只有高危险等级给已有的精英加只数。
+## 第 6 波起中后期加压。第 1-5 波保持原样。
+func midlate_count_mult(wave: int) -> float:
+	if wave < 6:
+		return 1.0
+	var capped := mini(wave, MAX_WAVE)
+	return 1.15 + 0.10 * float(capped - 6) / float(MAX_WAVE - 6)
+
+
+func midlate_hp_mult(wave: int) -> float:
+	if wave < 6:
+		return 1.0
+	var capped := mini(wave, MAX_WAVE)
+	return 1.10 + 0.10 * float(capped - 6) / float(MAX_WAVE - 6)
+
+
+func midlate_boss_hp_mult(wave: int) -> float:
+	return 1.15 if wave >= 6 else 1.0
+
+
+## 按波次放大普通怪（含精英）数量，Boss 不计入。用最大余数法，保证总数接近目标倍率。
+func wave_spawn_counts(cfg: Dictionary, wave: int) -> Dictionary:
+	var counts := {}
+	var kinds: Array[String] = []
+	var total := 0
+	for kind: String in ZOMBIES.keys():
+		if is_boss(kind):
+			continue
+		var c := spawn_count(cfg, kind)
+		if c > 0:
+			counts[kind] = c
+			kinds.append(kind)
+			total += c
+	var mult := midlate_count_mult(wave)
+	if mult <= 1.0 or total <= 0:
+		return counts
+	var target := roundi(float(total) * mult)
+	var floors := {}
+	var fracs: Array = []
+	var used := 0
+	for kind: String in kinds:
+		var exact := float(counts[kind]) * mult
+		var base := int(floor(exact))
+		floors[kind] = base
+		used += base
+		fracs.append([exact - float(base), kind])
+	fracs.sort_custom(func(a: Array, b: Array) -> bool:
+		if not is_equal_approx(float(a[0]), float(b[0])):
+			return float(a[0]) > float(b[0])
+		return String(a[1]) < String(b[1])
+	)
+	var i := 0
+	while used < target and not fracs.is_empty():
+		var kind: String = String(fracs[i % fracs.size()][1])
+		floors[kind] = int(floors[kind]) + 1
+		used += 1
+		i += 1
+	return floors
+
+
 func spawn_count(cfg: Dictionary, kind: String) -> int:
 	var count := int(cfg.get(kind, 0))
 	if bool(ZOMBIES[kind].get("elite", false)):
@@ -831,12 +892,13 @@ func wave_preview(wave: int) -> Dictionary:
 	var cfg: Dictionary = _endless_spawn_config(wave) if wave > MAX_WAVE else WAVES[clampi(wave - 1, 0, WAVES.size() - 1)]
 	var boss_kind := ""
 	var all: Array = []
+	var counts: Dictionary = wave_spawn_counts(cfg, wave)
 	for kind: String in ZOMBIES.keys():
 		if is_boss(kind):
 			if cfg.has(kind):
 				boss_kind = kind
 			continue
-		var n := spawn_count(cfg, kind)
+		var n := int(counts.get(kind, 0))
 		if n > 0:
 			all.append({"id": kind, "name": short_name(kind), "count": n, "weak": String(ZOMBIES[kind].get("weak", ""))})
 	var ranked := all.duplicate()
