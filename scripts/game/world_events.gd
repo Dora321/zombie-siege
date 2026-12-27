@@ -65,7 +65,16 @@ var enabled := true
 var forced := ""
 var weather := ""
 var crates: Array[Crate] = []
-var signal_drop: SignalDrop = null
+## 供流程测试统计清除空投时的重绘请求。
+var _signal_clear_redraws := 0
+var signal_drop: SignalDrop = null:
+	set(value):
+		var cleared := signal_drop != null and value == null
+		signal_drop = value
+		# 最后一个空投消失后，物理帧可能不再触发地面重绘。
+		if cleared:
+			queue_redraw()
+			_signal_clear_redraws += 1
 var _signal_sched_t := -1.0
 var jam_t := 0.0
 var overclock_t := 0.0

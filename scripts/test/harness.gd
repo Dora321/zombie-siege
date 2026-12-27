@@ -895,6 +895,47 @@ func _flow_shop_run(g: Variant) -> void:
 	_shop_done = true
 
 
+func _signal_drop_checks(g: Variant) -> void:
+	var ev: Variant = g.events
+	var drops_before: int = g.airdrops_claimed
+	ev._spawn_signal_drop()
+	var sd: Variant = ev.signal_drop
+	_check(sd != null, "限时战术空投信号圈生成成功")
+	if sd == null:
+		return
+	ev._plane_t = -1.0
+	var before: int = ev._signal_clear_redraws
+	ev.signal_drop = null
+	_check(ev.signal_drop == null and ev._signal_clear_redraws == before + 1, "直接清除空投请求一次重绘")
+	before = ev._signal_clear_redraws
+	ev.signal_drop = null
+	_check(ev._signal_clear_redraws == before, "重复清空空投不再请求重绘")
+
+	ev.signal_drop = sd
+	before = ev._signal_clear_redraws
+	ev.on_combat()
+	_check(ev.signal_drop == null and ev._signal_clear_redraws == before + 1, "战斗开始清除空投请求一次重绘")
+
+	ev.signal_drop = sd
+	before = ev._signal_clear_redraws
+	ev.on_wave_cleared()
+	_check(ev.signal_drop == null and ev._signal_clear_redraws == before + 1, "波次结束清除空投请求一次重绘")
+
+	ev.signal_drop = sd
+	before = ev._signal_clear_redraws
+	ev._tick_signal_drop(sd.expire_t)
+	_check(ev.signal_drop == null and ev._signal_clear_redraws == before + 1, "空投超时失效请求一次重绘")
+	_check(g.airdrops_claimed == drops_before, "失效的空投不计入抢夺次数")
+
+	sd.expire_t = sd.max_expire
+	sd.pos = g.player.position
+	ev.signal_drop = sd
+	before = ev._signal_clear_redraws
+	ev._tick_signal_drop(ev.SIGNAL_HOLD_TIME)
+	_check(ev.signal_drop == null and ev._signal_clear_redraws == before + 1, "抢下空投后请求一次重绘")
+	_check(g.airdrops_claimed == drops_before + 1, "抢下战术空投正常计数并发放补给")
+
+
 func _flow_shop_test(g: Variant) -> void:
 	# 钱够时每一个商品都买一遍
 	g.coins = 200000
@@ -961,14 +1002,9 @@ func _flow_shop_test(g: Variant) -> void:
 			wire_cell = ci
 			break
 	_check(wire_cell >= 0 and g.try_place_wire(wire_cell) and g.wires.has(wire_cell) and g.coins == wire_coins_before - GameData.WIRE_COST, "铁丝网铺设成功并扣钱")
-	var drops_before: int = g.airdrops_claimed
 	var perks_before: Array[String] = g.perks.duplicate()
 	var max_hp_before: float = g.player.max_hp
-	g.events._spawn_signal_drop()
-	_check(g.events.signal_drop != null, "限时战术空投信号圈生成成功")
-	g.events._claim_signal_drop(g.events.signal_drop)
-	g.events.signal_drop = null
-	_check(g.airdrops_claimed == drops_before + 1, "抢下战术空投正常计数并发放补给")
+	_signal_drop_checks(g)
 	_check(g.perks == perks_before, "战术空投不再白送改装")
 	var offer_waves: Array[int] = []
 	for w in range(1, 16):
